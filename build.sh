@@ -13,7 +13,7 @@
 #
 # Windows에서 exe 빌드 시:
 #   python -m nuitka --standalone --onefile --enable-plugin=pyqt5 \
-#       --include-module=cv2 --include-module=numpy \
+#       --include-module=cv2 --include-package=av --include-module=numpy \
 #       --include-module=pyqtgraph --include-module=engine \
 #       --include-module=worker \
 #       --noinclude-custom-mode=yt_dlp:bytecode \
@@ -60,6 +60,7 @@ if [[ "$OSTYPE" == "darwin"* ]]; then
         --onefile \
         --enable-plugin=pyqt5 \
         --include-module=cv2 \
+        --include-package=av \
         --include-module=numpy \
         --include-module=pyqtgraph \
         --include-module=engine \
@@ -82,6 +83,7 @@ elif [[ "$OSTYPE" == "msys" ]] || [[ "$OSTYPE" == "win32" ]] || [[ "$OSTYPE" == 
         --onefile \
         --enable-plugin=pyqt5 \
         --include-module=cv2 \
+        --include-package=av \
         --include-module=numpy \
         --include-module=pyqtgraph \
         --include-module=engine \
@@ -103,6 +105,7 @@ else
         --onefile \
         --enable-plugin=pyqt5 \
         --include-module=cv2 \
+        --include-package=av \
         --include-module=numpy \
         --include-module=pyqtgraph \
         --include-module=engine \

@@ -11,6 +11,10 @@ PEAT 분석 코어(fpaCore.dll v1.19)의 디스어셈블리에서 읽은 수식(
 """
 
 import argparse
+import queue
+import threading
+
+import av
 import cv2
 import numpy as np
 import matplotlib.pyplot as plt
@@ -308,6 +312,130 @@ def red_mask(frame_bgr, prev_bgr):
 
 
 # ──────────────────────────────────────────────────────────────────────────
+# 영상 읽기
+# ──────────────────────────────────────────────────────────────────────────
+# OpenCV(FFmpeg swscale)의 YUV→BGR 변환은 CPU별 최적화 코드가 달라 같은 파일도 맥(ARM)과
+# Windows(x86)에서 픽셀이 달랐다 — S26 7초 구간이 Windows에서만 FAIL (3차 QA 4번). 압축 해제(YUV)는
+# 어디서나 같으므로 PyAV로 YUV 평면을 받아 색 변환은 여기서 정수 연산으로 직접 한다 (영상의 행렬·범위대로).
+_YUV_FMTS = {  # 포맷 → (가로 샘플링, 세로 샘플링, 비트 수, 전체 범위 강제)
+    "yuv420p": (2, 2, 8, False), "yuvj420p": (2, 2, 8, True),
+    "yuv422p": (2, 1, 8, False), "yuvj422p": (2, 1, 8, True),
+    "yuv444p": (1, 1, 8, False), "yuvj444p": (1, 1, 8, True),
+    "yuv420p10le": (2, 2, 10, False), "yuv422p10le": (2, 1, 10, False), "yuv444p10le": (1, 1, 10, False),
+}
+_KR_KB = {"bt709": (0.2126, 0.0722), "bt601": (0.299, 0.114)}
+_SPC_601 = (5, 6)          # AVCOL_SPC_BT470BG, AVCOL_SPC_SMPTE170M
+_SPC_709 = 1               # AVCOL_SPC_BT709
+_RANGE_PC = 2              # AVCOL_RANGE_JPEG
+
+
+def _plane(p, h, w, dtype):
+    a = np.frombuffer(p, dtype)
+    return a.reshape(-1, p.line_size // a.itemsize)[:h, :w]
+
+
+def _yuv_to_bgr(frame, sx, sy, bits, full):
+    """YUV 평면 → BGR uint8. 행렬은 영상 메타데이터(없으면 720p 이상 BT.709, 미만 BT.601),
+    색 평면은 최근접 확대, 계산은 16비트 고정소수점 정수 — 플랫폼과 무관하게 같은 결과."""
+    h, w = frame.height, frame.width
+    dt = np.uint8 if bits == 8 else np.uint16
+    ch, cw = -(-h // sy), -(-w // sx)
+    spc = frame.colorspace
+    kr, kb = _KR_KB["bt709" if spc == _SPC_709 or (spc not in _SPC_601 and h >= 720) else "bt601"]
+    kg = 1.0 - kr - kb
+    sh = bits - 8
+    if full or frame.color_range == _RANGE_PC:
+        y_off, y_rng, c_rng = 0, (256 << sh) - 1, (256 << sh) - 1
+    else:
+        y_off, y_rng, c_rng = 16 << sh, 219 << sh, 224 << sh
+    c_mid = 128 << sh
+    S = 1 << 16
+    cy = round(255 * S / y_rng)
+    cr_r = round(2 * (1 - kr) * 255 * S / c_rng)
+    cb_b = round(2 * (1 - kb) * 255 * S / c_rng)
+    cb_g = round(2 * kb * (1 - kb) / kg * 255 * S / c_rng)
+    cr_g = round(2 * kr * (1 - kr) / kg * 255 * S / c_rng)
+    y = _plane(frame.planes[0], h, w, dt).astype(np.int32)
+    y -= y_off
+    y *= cy
+    y += S >> 1
+    u = _plane(frame.planes[1], ch, cw, dt).astype(np.int32) - c_mid
+    v = _plane(frame.planes[2], ch, cw, dt).astype(np.int32) - c_mid
+    out = []
+    for c in (cb_b * u, -(cb_g * u + cr_g * v), cr_r * v):                # B, G, R
+        if sx > 1 or sy > 1:                                             # 색 평면 → 원래 크기 (정확 최근접)
+            c = cv2.resize(c, (w, h), interpolation=cv2.INTER_NEAREST_EXACT)
+        c += y
+        c >>= 16
+        np.clip(c, 0, 255, out=c)
+        out.append(c.astype(np.uint8))
+    return cv2.merge(out)
+
+
+def open_video(video_path):
+    """영상 → (fps, 프레임 수 추정, BGR 프레임 생성기)."""
+    try:
+        container = av.open(video_path)
+    except av.FFmpegError as e:
+        raise RuntimeError(f"영상을 열 수 없습니다: {video_path}") from e
+    if not container.streams.video:
+        container.close()
+        raise RuntimeError(f"영상 트랙이 없습니다: {video_path}")
+    stream = container.streams.video[0]
+    stream.thread_type = "AUTO"
+    rate = stream.average_rate or stream.guessed_rate
+    fps = float(rate) if rate else 30.0
+    total = stream.frames
+    if not total and stream.duration and stream.time_base:
+        total = int(round(float(stream.duration * stream.time_base) * fps))
+    elif not total and container.duration:
+        total = int(round(container.duration / av.time_base * fps))
+
+    def produce(q, stop):
+        """디코딩·색 변환은 별도 스레드에서 미리 — 분석 엔진이 앞 프레임을 계산하는 동안 다음 프레임 준비."""
+        try:
+            for packet in container.demux(stream):
+                if stop.is_set():
+                    break
+                try:
+                    decoded = packet.decode()
+                except av.error.InvalidDataError:   # 깨진 패킷(녹화 avi 끝 등)은 OpenCV처럼 건너뜀
+                    continue
+                for frame in decoded:
+                    fmt = _YUV_FMTS.get(frame.format.name)
+                    if fmt is not None:
+                        q.put(_yuv_to_bgr(frame, *fmt))
+                    else:                 # RGB류(PEAT 녹화 avi 등)는 채널 순서만 바꿈
+                        q.put(frame.to_ndarray(format="bgr24"))
+            q.put(None)
+        except Exception as e:            # 메인 스레드로 넘겨 그대로 발생
+            q.put(e)
+        finally:
+            container.close()
+
+    def frames():
+        q, stop = queue.Queue(maxsize=8), threading.Event()
+        th = threading.Thread(target=produce, args=(q, stop), daemon=True)
+        th.start()
+        try:
+            while True:
+                item = q.get()
+                if item is None:
+                    return
+                if isinstance(item, Exception):
+                    raise item
+                yield item
+        finally:
+            stop.set()
+            while th.is_alive():          # 꽉 찬 큐에 막힌 생산자를 풀어 종료시킨다
+                try:
+                    q.get_nowait()
+                except queue.Empty:
+                    th.join(0.05)
+    return fps, total, frames()
+
+
+# ──────────────────────────────────────────────────────────────────────────
 # 메인 분석
 # ──────────────────────────────────────────────────────────────────────────
 def analyze_video(video_path, area_threshold=AREA_THRESHOLD,
@@ -322,17 +450,12 @@ def analyze_video(video_path, area_threshold=AREA_THRESHOLD,
          lum_window_raw_count/lum_risk/red_window_count/red_risk)
     should_stop() -> bool: 매 프레임 전에 호출, True면 중단하고 None 반환
     """
-    cap = cv2.VideoCapture(video_path)
-    if not cap.isOpened():
-        raise RuntimeError(f"영상을 열 수 없습니다: {video_path}")
-
-    fps = cap.get(cv2.CAP_PROP_FPS)
-    fps = fps if fps > 0 else 30.0
+    fps, total_frames, frames = open_video(video_path)
     effective_fps = fps / max(1, downsample)
     window_frames = max(1, int(round(window_seconds * effective_fps)))
 
     # 진행률 표시용 총 처리 프레임 수 (추정)
-    total_proc = int(cap.get(cv2.CAP_PROP_FRAME_COUNT)) // max(1, downsample)
+    total_proc = total_frames // max(1, downsample)
     if max_frames > 0:
         total_proc = min(total_proc, max_frames)
 
@@ -353,17 +476,15 @@ def analyze_video(video_path, area_threshold=AREA_THRESHOLD,
     processed = 0
     frame_idx = -1
 
-    while True:
+    for frame in frames:
         if should_stop is not None and should_stop():
-            cap.release()
+            frames.close()
             return None
-        ret, frame = cap.read()
-        if not ret:
-            break
         frame_idx += 1
         if frame_idx % downsample != 0:
             continue
         if max_frames > 0 and processed >= max_frames:
+            frames.close()
             break
 
         t = processed / effective_fps
@@ -395,8 +516,6 @@ def analyze_video(video_path, area_threshold=AREA_THRESHOLD,
                 "lum_risk": lum["risk"],
                 "red_risk": red["risk"],
             })
-
-    cap.release()
 
     # ── 휘도·적색: 픽셀 엔진 결과 ──
     def judged(count, fail):
