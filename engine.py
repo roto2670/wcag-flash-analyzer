@@ -424,21 +424,13 @@ def analyze_video(video_path, area_threshold=AREA_THRESHOLD,
     wsum = csum[1:] - csum[np.maximum(np.arange(len(w)) + 1 - M, 0)]
     extended_series = np.where((wsum > 0.8 * M) & w, wsum / M, 0.0).astype(np.float32)
     extended_warn = bool((extended_series >= 0.8).any())
-    onethird = max(1, FAIL_TRANSITIONS // 3)  # 실패(7전환)의 1/3 ≈ 2전환 = 1 flash
 
-    # ── 4단계 판정 (공식 PEAT 밴드: PASS / CAUTION(PASS) / CAUTION(FAIL) / FAIL) ──
+    # ── 판정: PEAT처럼 FAIL/PASS 두 가지 (3차 QA) — 그래프가 검은 선(위험도 0.5) 이상이면 FAIL ──
     lum_max = int(lum_window.max()) if len(lum_window) else 0
     red_max = int(red_window.max()) if len(red_window) else 0
     flash_max = max(lum_max, red_max)
     wcag_fail = lum_fail or red_fail
-    if wcag_fail:
-        verdict = "FAIL"
-    elif extended_warn or flash_max >= FAIL_TRANSITIONS - 1:
-        verdict = "CAUTION (FAIL)"          # pass/fail 라인 직전 — 위험 경고
-    elif flash_max >= onethird:
-        verdict = "CAUTION (PASS)"          # 실패의 1/3 이상 플래시 활동 = 경고
-    else:
-        verdict = "PASS"
+    verdict = "FAIL" if wcag_fail else "PASS"
 
     summary = {
         "fps": fps,

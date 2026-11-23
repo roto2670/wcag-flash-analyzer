@@ -64,8 +64,6 @@ from engine import (
 # 스타일 상수
 # ──────────────────────────────────────────────────────────────────────────
 STYLE_PASS = "background-color: #9ece6a; color: #1a1b26; font-size: 20px; font-weight: bold; padding: 14px; border-radius: 10px;"
-STYLE_CAUTION_PASS = "background-color: #e0af68; color: #1a1b26; font-size: 20px; font-weight: bold; padding: 14px; border-radius: 10px;"
-STYLE_CAUTION_FAIL = "background-color: #ff9e64; color: #1a1b26; font-size: 20px; font-weight: bold; padding: 14px; border-radius: 10px;"
 STYLE_FAIL = "background-color: #f7768e; color: #1a1b26; font-size: 20px; font-weight: bold; padding: 14px; border-radius: 10px;"
 STYLE_IDLE = "background-color: #24283b; color: #565f89; font-size: 20px; font-weight: bold; padding: 14px; border-radius: 10px; border: 1px solid #414868;"
 
@@ -721,14 +719,7 @@ class PEATMainWindow(QMainWindow):
             self.plot_widget.setXRange(0, t[-1] + 0.5, padding=0)
 
         # 판정 스타일 적용
-        if verdict == "PASS":
-            style = STYLE_PASS
-        elif verdict == "CAUTION (PASS)":
-            style = STYLE_CAUTION_PASS
-        elif verdict == "CAUTION (FAIL)":
-            style = STYLE_CAUTION_FAIL
-        else:
-            style = STYLE_FAIL
+        style = STYLE_PASS if verdict == "PASS" else STYLE_FAIL
 
         self.lbl_verdict.setText(verdict)
         self.lbl_verdict.setStyleSheet(style)
