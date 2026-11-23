@@ -268,10 +268,6 @@ class PEATMainWindow(QMainWindow):
         self.spin_downsample.setToolTip("N번째 프레임만 처리 (속도↑, 정밀도↓)")
         opt_row.addWidget(self.spin_downsample)
 
-        self.chk_pattern = QCheckBox("줄무늬 패턴 분석")
-        self.chk_pattern.setChecked(False)   # PEAT는 패턴 판정을 하지 않음 — 필요할 때만 켬
-        opt_row.addWidget(self.chk_pattern)
-
         # PEAT 'Show warnings'처럼 경고 수준(위험도 0.1~0.4) 표시를 끌 수 있게 (2차 QA 기능 외 #7)
         self.chk_warnings = QCheckBox("경고(CAUTION) 표시")
         self.chk_warnings.setChecked(True)
@@ -607,7 +603,6 @@ class PEATMainWindow(QMainWindow):
         self.worker = AnalysisWorker(
             video_path=self.video_path,
             downsample=self.spin_downsample.value(),
-            enable_pattern=self.chk_pattern.isChecked(),
         )
         self.worker.progress.connect(self._on_progress)
         self.worker.frame_result.connect(self._on_frame_result)
@@ -745,7 +740,6 @@ class PEATMainWindow(QMainWindow):
             f"1초내 최대 전환: {summary['flash_max_per_window']} (FAIL≥{FAIL_TRANSITIONS})\n"
             f"휘도 FAIL: {summary['luminance_fail']} | "
             f"적색 FAIL: {summary['red_fail']} | "
-            f"패턴 FAIL: {summary['pattern_fail']} | "
             f"확장 플래시 경고: {summary['extended_flash_warn']}"
         )
         self.lbl_details.setText(details)

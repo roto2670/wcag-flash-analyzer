@@ -2,8 +2,8 @@
 engine.py — 광과민성 발작 분석 엔진 (PEAT fpaCore 수식 재구현)
 
 PEAT 분석 코어(fpaCore.dll v1.19)의 디스어셈블리에서 읽은 수식("깜빡임 계산식 수학 정리.md")을
-정수 연산까지 그대로 옮긴 휘도·적색 깜빡임 엔진. 줄무늬 패턴은 PEAT에서 비활성이라
-Harding/Wilkins 기준으로 따로 구현했다. 이전 엔진(FPA 출력 역산)은 legacy.py에 보관.
+정수 연산까지 그대로 옮긴 휘도·적색 깜빡임 엔진. 줄무늬 패턴은 PEAT에서 비활성이라 판정하지 않는다.
+이전 엔진(FPA 출력 역산)은 legacy.py에 보관.
 
 출처:
   - WCAG 2.3.1: https://www.w3.org/WAI/WCAG21/Understanding/three-flashes-or-below-threshold.html
@@ -23,16 +23,6 @@ WINDOW_SECONDS = 1.0      # 전환 수를 세는 창
 FAIL_TRANSITIONS = 7      # 1초 내 전환 ≥7회 (= >3 flash)
 
 EXTENDED_SECONDS = 5.0    # 5초 지속 플래시 경고
-
-# 공간 패턴(줄무늬) 기준 — Harding/Wilkins
-PATTERN_MIN_PAIRS = 5         # >5 광-암 쌍이면 위험 후보
-PATTERN_LIGHT_CD = 50.0       # 가장 밝은 줄무늬 > 50 cd/m²
-PATTERN_AREA_STATIC = 0.40    # 정지 패턴: 화면 >40%
-PATTERN_AREA_MOVING = 0.25    # 움직임/점멸/반전 패턴: 화면 >25%
-PATTERN_MIN_SECONDS = 0.5     # ≥0.5초 지속
-DISPLAY_PEAK_CD = 200.0       # 패턴 cd/m² 환산: SDR 백색 200 cd/m² 가정 (ITU)
-DISPLAY_GAMMA = 2.4           # 패턴 cd/m² 환산: BT.1886 디스플레이 감마 (ITU-R BT.1702-3 Table 1)
-FLASH_DELTA_CD = 20.0         # 패턴 광-암 차 하한 (cd/m²)
 
 RISK_FAIL = 0.5           # PEAT 위험도 합격선 (점수 0.5 이상 FAIL)
 RISK_MAX = 3.4            # PEAT 위험도 천장
@@ -318,80 +308,18 @@ def red_mask(frame_bgr, prev_bgr):
 
 
 # ──────────────────────────────────────────────────────────────────────────
-# 색/휘도 변환
-# ──────────────────────────────────────────────────────────────────────────
-# 영상 신호 → 선형 광량(BT.1886 감마 2.4, ITU-R BT.1702-3 Table 1). 줄무늬 패턴 전용 —
-# 휘도·적색 판정은 fpaCore 수식대로 sRGB(`fpa_channels_cd`)를 쓴다.
-_GAMMA_LUT = np.power(np.arange(256, dtype=np.float32) / np.float32(255.0), DISPLAY_GAMMA).astype(np.float32).reshape(256, 1)
-
-
-def luminance_cd(frame_bgr):
-    """BGR 프레임 → 절대 휘도(cd/m²) = Rec.709 상대휘도 × DISPLAY_PEAK_CD (감마 2.4 표)."""
-    lin = cv2.LUT(frame_bgr, _GAMMA_LUT)
-    Y = 0.2126 * lin[..., 2] + 0.7152 * lin[..., 1] + 0.0722 * lin[..., 0]
-    return Y * DISPLAY_PEAK_CD
-
-
-def _stripe_axis(profile):
-    """
-    1D 휘도 프로파일(cd/m²)에서 지배적 줄무늬 주파수를 FFT로 검출.
-    반환: (광-암 쌍 수, 광-암 휘도차 cd/m², 가장 밝은 줄무늬 cd/m²)
-    """
-    n = len(profile)
-    if n < 12:
-        return 0, 0.0, 0.0
-    sig = profile - profile.mean()
-    spec = np.abs(np.fft.rfft(sig))
-    # DC·초저주파(전역 그라데이션, <3 사이클) 제외하고 지배 주파수를 3 사이클부터
-    # 탐색. 유해 여부의 최종 기준은 detect_stripe_pattern의 pairs > PATTERN_MIN_PAIRS(5).
-    if len(spec) <= 6:
-        return 0, 0.0, 0.0
-    k = int(np.argmax(spec[3:]) + 3)  # 지배 주파수 인덱스 = 사이클 수
-    amp = 2.0 * spec[k] / n           # 사인 진폭 추정
-    light_dark_diff = 2.0 * amp       # 광-암 휘도차
-    lightest = float(profile.mean() + amp)
-    return k, float(light_dark_diff), lightest
-
-
-def detect_stripe_pattern(L_cd, moving):
-    """
-    프레임 휘도(cd/m²)에서 유해 줄무늬 패턴 여부 판정.
-    수평/수직 두 축의 프로파일을 FFT로 분석한다. (근사 — 대각/방사 패턴 미포함)
-    """
-    row_profile = L_cd.mean(axis=1)  # 수평 줄무늬 → 세로축 변화
-    col_profile = L_cd.mean(axis=0)  # 수직 줄무늬 → 가로축 변화
-    area_thresh = PATTERN_AREA_MOVING if moving else PATTERN_AREA_STATIC
-
-    best_pairs = 0
-    for profile in (row_profile, col_profile):
-        pairs, diff, lightest = _stripe_axis(profile)
-        harmful = (
-            pairs > PATTERN_MIN_PAIRS
-            and diff >= FLASH_DELTA_CD
-            and lightest > PATTERN_LIGHT_CD
-        )
-        if harmful:
-            best_pairs = max(best_pairs, pairs)
-
-    # 면적: 프로파일 기반 전역 검출이므로 화면 대부분을 차지한다고 보고 1.0 근사.
-    # (블록 단위 정밀 면적 산출은 TODO — 현재는 area_thresh 통과로 처리)
-    is_harmful = best_pairs > 0 and 1.0 >= area_thresh
-    return is_harmful, best_pairs
-
-
-# ──────────────────────────────────────────────────────────────────────────
 # 메인 분석
 # ──────────────────────────────────────────────────────────────────────────
 def analyze_video(video_path, area_threshold=AREA_THRESHOLD,
                   window_seconds=WINDOW_SECONDS, downsample=1, max_frames=0,
-                  enable_pattern=False, on_frame=None, should_stop=None, engine="fpacore"):
+                  on_frame=None, should_stop=None, engine="fpacore"):
     """비디오 전체를 분석하고 metrics(dict)를 반환한다. GUI/CLI 공용 단일 소스.
 
     engine: "fpacore"(이 파일의 fpaCore 수식 엔진, 기본) 또는 "ex"(참조 코드 기반, engine_ex.py)
 
     on_frame(dict): 프레임 하나 처리할 때마다 호출 — 실시간 차트용
         (time/processed/total/lum_area/red_area/sat_area/lum_window_count/
-         lum_window_raw_count/lum_risk/red_window_count/pattern_hit/red_opposing)
+         lum_window_raw_count/lum_risk/red_window_count/red_risk)
     should_stop() -> bool: 매 프레임 전에 호출, True면 중단하고 None 반환
     """
     cap = cv2.VideoCapture(video_path)
@@ -410,7 +338,6 @@ def analyze_video(video_path, area_threshold=AREA_THRESHOLD,
 
     # 누적 시계열
     times = []
-    pattern_flags = []         # 유해 줄무늬 패턴 프레임
     sat_area_series = []       # 포화 적색 존재 면적(전환 무관 — 적색 활동선용)
 
     # 휘도·적색 엔진
@@ -422,8 +349,6 @@ def analyze_video(video_path, area_threshold=AREA_THRESHOLD,
     lum_count, lum_fail_flags, lum_risk, lum_area_series = [], [], [], []
     red_count, red_fail_flags, red_risk, red_area_series = [], [], [], []
     warn_flags = []            # 휘도·적색 경고(점수 0.1~0.4) 프레임
-
-    prev_L_cd = None
 
     processed = 0
     frame_idx = -1
@@ -450,16 +375,7 @@ def analyze_video(video_path, area_threshold=AREA_THRESHOLD,
         warn_flags.append(lum["warn"] or red["warn"])
         sat_area_series.append(float(_box_area_map(engine.sat).max()))
 
-        # ── 공간 패턴(줄무늬) ──
-        pattern_hit = False
-        if enable_pattern:
-            L_cd = luminance_cd(frame)
-            moving = prev_L_cd is not None and float(np.abs(L_cd - prev_L_cd).mean()) >= FLASH_DELTA_CD * 0.1
-            pattern_hit, _ = detect_stripe_pattern(L_cd, moving)
-            prev_L_cd = L_cd
-
         times.append(t)
-        pattern_flags.append(pattern_hit)
         processed += 1
 
         if on_frame is not None:
@@ -478,14 +394,11 @@ def analyze_video(video_path, area_threshold=AREA_THRESHOLD,
                 "red_act_count": float(judged(red)),
                 "lum_risk": lum["risk"],
                 "red_risk": red["risk"],
-                "pattern_hit": pattern_hit,
             })
 
     cap.release()
 
     # ── 휘도·적색: 픽셀 엔진 결과 ──
-    pattern_arr = np.array(pattern_flags, dtype=bool)
-
     def judged(count, fail):
         """판정 카운트: FAIL 프레임만 7 이상 — 전환 수가 남아도 최근 플래시가 없으면 6으로 클램프."""
         c = np.array(count, dtype=np.int32)
@@ -504,10 +417,6 @@ def analyze_video(video_path, area_threshold=AREA_THRESHOLD,
     lum_fail = bool((lum_window >= FAIL_TRANSITIONS).any())
     red_fail = bool((red_window >= FAIL_TRANSITIONS).any())
 
-    # 패턴: ≥0.5초 연속 지속 시 FAIL
-    pattern_min_frames = max(1, int(round(PATTERN_MIN_SECONDS * effective_fps)))
-    pattern_fail = _has_run(pattern_arr, pattern_min_frames)
-
     # 확장 플래시(9절): 경고 프레임(둘 다 FAIL 아님)이 최근 5초 중 4초 초과 & 현재도 경고.
     w = np.array(warn_flags, bool) & ~np.array(lum_fail_flags, bool) & ~np.array(red_fail_flags, bool)
     M = max(1, int(round(EXTENDED_SECONDS * effective_fps)))
@@ -521,10 +430,8 @@ def analyze_video(video_path, area_threshold=AREA_THRESHOLD,
     lum_max = int(lum_window.max()) if len(lum_window) else 0
     red_max = int(red_window.max()) if len(red_window) else 0
     flash_max = max(lum_max, red_max)
-    # WCAG 2.3.1은 플래시(휘도/적색)만 다룬다 — 줄무늬 패턴은 Harding/Ofcom 기준이므로
-    # wcag_2_3_1_fail에서는 제외하고 종합 판정(verdict)에만 반영한다.
     wcag_fail = lum_fail or red_fail
-    if wcag_fail or pattern_fail:
+    if wcag_fail:
         verdict = "FAIL"
     elif extended_warn or flash_max >= FAIL_TRANSITIONS - 1:
         verdict = "CAUTION (FAIL)"          # pass/fail 라인 직전 — 위험 경고
@@ -537,10 +444,8 @@ def analyze_video(video_path, area_threshold=AREA_THRESHOLD,
         "fps": fps,
         "effective_fps": effective_fps,
         "frames_processed": processed,
-        "display_peak_cd": DISPLAY_PEAK_CD,
         "luminance_fail": lum_fail,
         "red_fail": red_fail,
-        "pattern_fail": pattern_fail,
         "extended_flash_warn": extended_warn,
         "flash_max_per_window": flash_max,
         "verdict": verdict,
@@ -561,19 +466,8 @@ def analyze_video(video_path, area_threshold=AREA_THRESHOLD,
         "lum_window_act": lum_window_act,
         "red_window_act": red_window_act,
         "extended_series": extended_series,
-        "pattern_flags": pattern_arr,
         "summary": summary,
     }
-
-
-def _has_run(flags, min_len):
-    """min_len 이상 연속 True 구간 존재 여부"""
-    run = 0
-    for f in flags:
-        run = run + 1 if f else 0
-        if run >= min_len:
-            return True
-    return False
 
 
 # ──────────────────────────────────────────────────────────────────────────
@@ -601,12 +495,11 @@ def risk_to_chart_y(risk):
 def print_summary(metrics):
     s = metrics["summary"]
     print("=== PEAT (Harding/ITU-R BT.1702-3) 분석 결과 ===")
-    for key in ("fps", "effective_fps", "frames_processed", "display_peak_cd"):
+    for key in ("fps", "effective_fps", "frames_processed"):
         print(f"  {key}: {s[key]}")
     print("  ─ 판정 ─")
     print(f"  휘도 플래시 FAIL:   {s['luminance_fail']}")
     print(f"  적색 플래시 FAIL:   {s['red_fail']}")
-    print(f"  줄무늬 패턴 FAIL:   {s['pattern_fail']}")
     print(f"  확장 플래시 경고:    {s['extended_flash_warn']}")
     print(f"  1초내 최대 전환수:   {s['flash_max_per_window']} (FAIL 기준 {FAIL_TRANSITIONS})")
     print(f"  >>> 최종 등급: {s['verdict']}")
@@ -661,8 +554,6 @@ def main():
     ap.add_argument("--window", type=float, default=WINDOW_SECONDS, help="슬라이딩 윈도우 초 (기본 1.0)")
     ap.add_argument("--downsample", type=int, default=1, help="N번째 프레임만 처리 (기본 1)")
     ap.add_argument("--max_frames", type=int, default=0, help="처리 프레임 제한 (0=무제한)")
-    ap.add_argument("--pattern", action="store_true",
-                    help="줄무늬 패턴 분석 켜기 (기본 꺼짐 — PEAT는 패턴 판정을 하지 않음)")
     ap.add_argument("--no_show", action="store_true", help="그래프 창 없이 요약만 출력")
     ap.add_argument("--engine", choices=("fpacore", "ex"), default="fpacore",
                     help="fpacore: fpaCore 수식 엔진(기본) / ex: 참조 코드(flash_analyzer_ex) 기반")
@@ -678,7 +569,6 @@ def main():
         window_seconds=args.window,
         downsample=args.downsample,
         max_frames=args.max_frames,
-        enable_pattern=args.pattern,
         engine=args.engine,
     )
     print_summary(metrics)
