@@ -782,11 +782,20 @@ class PEATMainWindow(QMainWindow):
     # ──────────────────────────────────────────────────────────────────
     # 드래그 앤 드롭
     # ──────────────────────────────────────────────────────────────────
+    def _busy(self):
+        """분석 또는 YouTube 다운로드가 진행 중인지."""
+        dl = getattr(self, "dl_worker", None)
+        return self.worker is not None or (dl is not None and dl.isRunning())
+
     def dragEnterEvent(self, event):
         if event.mimeData().hasUrls():
             event.acceptProposedAction()
 
     def dropEvent(self, event):
+        # 분석 중 드롭하면 돌던 스레드가 버려지며 죽었다 (3차 QA 기능 외 #11) — 파일 선택 버튼처럼 막는다
+        if self._busy():
+            self.statusBar().showMessage("분석 중에는 파일을 바꿀 수 없습니다. 중지하거나 끝난 뒤 다시 넣어주세요.", 5000)
+            return
         urls = event.mimeData().urls()
         if urls:
             path = urls[0].toLocalFile()
@@ -1007,8 +1016,12 @@ class PEATMainWindow(QMainWindow):
         self.vline.setPos(time_sec)
         self.vline.setVisible(True)
 
-        # 차트를 해당 구간으로 이동 (구간 앞뒤 2초, 최소 7초 폭)
-        self.plot_widget.setXRange(max(0, seg_start - 2), max(seg_end + 2, seg_start + 5), padding=0)
+        # 보던 확대 비율은 그대로 — 구간이 화면 밖일 때만 같은 폭으로 옮겨 최고점을 가운데에 (3차 QA 기능 외 #12)
+        (x0, x1), _ = self.plot_widget.getViewBox().viewRange()
+        if seg_end < x0 or seg_start > x1:
+            w = x1 - x0
+            x0 = min(max(0.0, time_sec - w / 2), max(0.0, self.times[-1] + 0.5 - w))
+            self.plot_widget.setXRange(x0, x0 + w, padding=0)
 
         # 프레임 미리보기
         self._show_frame_at_time(time_sec)
