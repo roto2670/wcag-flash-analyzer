@@ -1,10 +1,13 @@
+# ── 실행 ──
 PyQt5==5.15.11
 pyqtgraph==0.14.0
 opencv-python-headless==5.0.0.93
-av>=18.1                 # 영상 디코딩 — 색 변환을 직접 해서 맥·Windows 결과를 같게
+av>=18.1                 # 영상 디코딩 — 색 변환을 직접 해서 맥·Windows 결과를 같게 (맥 py3.11: 18.1.1, Windows py3.14: 19.0.2)
 numpy==2.4.6
 matplotlib==3.11.1
 yt-dlp>=2026.8.19
-nuitka>=2.4
+
+# ── 빌드 (Nuitka exe) ──
+nuitka>=4.3.5            # 4.1.3은 Python 3.14 + PyAV(av.video.stream) 최적화 중 AssertionError로 빌드 실패
 ordered-set>=4.1.0
 zstandard>=0.22.0
