@@ -28,14 +28,13 @@ class AnalysisWorker(QThread):
 
     def __init__(self, video_path, area_threshold=AREA_THRESHOLD,
                  window_seconds=WINDOW_SECONDS, downsample=1,
-                 max_frames=0, engine="fpacore"):
+                 max_frames=0):
         super().__init__()
         self.video_path = video_path
         self.area_threshold = area_threshold
         self.window_seconds = window_seconds
         self.downsample = downsample
         self.max_frames = max_frames
-        self.engine = engine
         self._stop_flag = False
         self._batch, self._last_emit = [], 0.0
 
@@ -74,7 +73,6 @@ class AnalysisWorker(QThread):
             max_frames=self.max_frames,
             on_frame=self._on_frame,
             should_stop=lambda: self._stop_flag,
-            engine=self.engine,
         )
         if metrics is None:  # 사용자 중단
             return

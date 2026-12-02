@@ -440,10 +440,8 @@ def open_video(video_path):
 # ──────────────────────────────────────────────────────────────────────────
 def analyze_video(video_path, area_threshold=AREA_THRESHOLD,
                   window_seconds=WINDOW_SECONDS, downsample=1, max_frames=0,
-                  on_frame=None, should_stop=None, engine="fpacore"):
+                  on_frame=None, should_stop=None):
     """비디오 전체를 분석하고 metrics(dict)를 반환한다. GUI/CLI 공용 단일 소스.
-
-    engine: "fpacore"(이 파일의 fpaCore 수식 엔진, 기본) 또는 "ex"(참조 코드 기반, engine_ex.py)
 
     on_frame(dict): 프레임 하나 처리할 때마다 호출 — 실시간 차트용
         (time/processed/total/lum_area/red_area/sat_area/lum_window_count/
@@ -464,11 +462,7 @@ def analyze_video(video_path, area_threshold=AREA_THRESHOLD,
     sat_area_series = []       # 포화 적색 존재 면적(전환 무관 — 적색 활동선용)
 
     # 휘도·적색 엔진
-    if engine == "ex":
-        from engine_ex import ExEngine          # 참조 코드 기반 (선택 시에만 불러옴)
-        engine = ExEngine(effective_fps, area_threshold)
-    else:
-        engine = FpaCoreEngine(window_frames, area_threshold)
+    engine = FpaCoreEngine(window_frames, area_threshold)
     lum_count, lum_fail_flags, lum_risk, lum_area_series = [], [], [], []
     red_count, red_fail_flags, red_risk, red_area_series = [], [], [], []
     warn_flags = []            # 휘도·적색 경고(점수 0.1~0.4) 프레임
@@ -666,8 +660,6 @@ def main():
     ap.add_argument("--downsample", type=int, default=1, help="N번째 프레임만 처리 (기본 1)")
     ap.add_argument("--max_frames", type=int, default=0, help="처리 프레임 제한 (0=무제한)")
     ap.add_argument("--no_show", action="store_true", help="그래프 창 없이 요약만 출력")
-    ap.add_argument("--engine", choices=("fpacore", "ex"), default="fpacore",
-                    help="fpacore: fpaCore 수식 엔진(기본) / ex: 참조 코드(flash_analyzer_ex) 기반")
     args = ap.parse_args()
 
     if args.downsample > 1:
@@ -680,7 +672,6 @@ def main():
         window_seconds=args.window,
         downsample=args.downsample,
         max_frames=args.max_frames,
-        engine=args.engine,
     )
     print_summary(metrics)
     if not args.no_show:
