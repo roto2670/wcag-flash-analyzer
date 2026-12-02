@@ -25,8 +25,8 @@ from fastapi import Body, FastAPI, File, HTTPException, UploadFile
 from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
-from engine import (CHART_BANDS, CHART_PASS_LINE, CHART_YMAX, FAIL_TRANSITIONS, RISK_FAIL, RISK_MAX,
-                    analyze_video)
+from engine import (AREA_THRESHOLD, CHART_BANDS, CHART_PASS_LINE, CHART_YMAX, FAIL_TRANSITIONS, RISK_FAIL,
+                    RISK_MAX, analyze_video)
 
 WEB_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "web")
 # GUI(gui.py DownloadWorker)와 같은 형식: 720p 이하 영상만, H.264 우선 — 브라우저에서도 그대로 재생된다
@@ -39,10 +39,11 @@ def _runs(times, mask):
     return list(zip(np.flatnonzero(d == 1), np.flatnonzero(d == -1) - 1))
 
 
-def _segments(m):
+def _segments(m, dt):
     """FAIL·경고 구간 — GUI(gui.py _get_risk_segments)와 같은 규칙.
-    FAIL = 판정 전환 수 ≥7, 경고 = 위험도 0.1~0.4(FAIL 아님). 구간마다 위험도 최고 프레임 시간(peak)과
-    그 프레임에서 더 높은 쪽(channel: lum 휘도 / red 적색)."""
+    FAIL = 판정 전환 수 ≥7, 경고 = 위험도 0.1~0.4(FAIL 아님). 구간마다
+    peak: 위험도 최고 프레임 시간, channel: 그 프레임에서 더 높은 쪽(lum 휘도 / red 적색),
+    transitions: 구간 안 그 채널의 최대 1초 전환 수, area: 최고 프레임의 깜빡임 면적(판정 창 대비 비율)."""
     t = m["times"]
     risk = np.maximum(m["lum_risk"], m["red_risk"])
     fail = np.maximum(m["lum_window"], m["red_window"]) >= FAIL_TRANSITIONS
@@ -51,10 +52,36 @@ def _segments(m):
     for kind, mask in (("FAIL", fail), ("WARN", warn)):
         for a, b in _runs(t, mask):
             peak = a + int(np.argmax(risk[a:b + 1]))
-            channel = "red" if m["red_risk"][peak] > m["lum_risk"][peak] else "lum"
+            red = m["red_risk"][peak] > m["lum_risk"][peak]
+            raw = m["red_window_raw"] if red else m["lum_window_raw"]
+            area = m["red_area"] if red else m["lum_area"]
             segs.append({"kind": kind, "start": round(float(t[a]), 3), "end": round(float(t[b]), 3),
-                         "peak": round(float(t[peak]), 3), "risk": round(float(risk[peak]), 1), "channel": channel})
+                         "duration": round(float(t[b] - t[a] + dt), 3),
+                         "peak": round(float(t[peak]), 3), "risk": round(float(risk[peak]), 1),
+                         "channel": "red" if red else "lum",
+                         "transitions": int(raw[a:b + 1].max()), "area": round(float(area[peak]), 3)})
     return segs
+
+
+def _overview(m, dt):
+    """영상 전체 요약: PASS·경고·FAIL 시간, 최고 위험도와 시각, 최대 전환 수, 최대 깜빡임 면적."""
+    t = m["times"]
+    risk = np.maximum(m["lum_risk"], m["red_risk"])
+    fail = np.maximum(m["lum_window"], m["red_window"]) >= FAIL_TRANSITIONS
+    warn = (risk > 0) & ~fail
+    n = len(t)
+    top = int(np.argmax(risk)) if n else 0
+    area = np.maximum(m["lum_area"], m["red_area"])
+    return {
+        "duration": round(n * dt, 3),
+        "fail_sec": round(float(fail.sum()) * dt, 3),
+        "warn_sec": round(float(warn.sum()) * dt, 3),
+        "max_risk": round(float(risk[top]), 1) if n else 0.0,
+        "max_risk_at": round(float(t[top]), 3) if n else 0.0,
+        "max_transitions": int(max(m["lum_window_raw"].max(), m["red_window_raw"].max())) if n else 0,
+        "max_area": round(float(area.max()), 3) if n else 0.0,
+        "area_threshold": AREA_THRESHOLD,
+    }
 
 
 def _r(a, nd=3):
@@ -122,6 +149,7 @@ class Job:
             m = analyze_video(self.path, on_frame=self._on_frame, should_stop=lambda: self.stop)
             if m is not None:
                 s = m["summary"]
+                dt = 1.0 / float(s["effective_fps"])
                 self.result = {
                     "verdict": s["verdict"],
                     "fps": round(float(s["fps"]), 3),
@@ -134,7 +162,8 @@ class Job:
                     "series": {"t": _r(m["times"]), "lr": _r(m["lum_risk"], 1), "rr": _r(m["red_risk"], 1),
                                "lc": [int(v) for v in m["lum_window_raw"]], "rc": [int(v) for v in m["red_window_raw"]],
                                "ext": _r(m["extended_series"])},
-                    "segments": _segments(m),
+                    "segments": _segments(m, dt),
+                    "overview": _overview(m, dt),
                 }
         except Exception as e:            # 영상을 못 여는 경우, 다운로드 실패 등 — 브라우저에 그대로 알린다
             if not self.stop:

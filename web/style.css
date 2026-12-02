@@ -114,8 +114,9 @@ button, input { font: inherit; color: inherit; }
 /* 판정 요약 */
 .summary {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 18px;
+  gap: 14px 18px;
   padding: 14px 18px;
   background: var(--panel);
   border: 1px solid var(--line);
@@ -142,6 +143,25 @@ button, input { font: inherit; color: inherit; }
 .progress { height: 6px; border-radius: 3px; background: var(--paper); overflow: hidden; }
 .progress > div { height: 100%; width: 0; background: var(--ink); transition: width 0.15s linear; }
 .progress[hidden] { display: none; }
+
+.overview { flex-basis: 100%; display: grid; grid-template-columns: auto minmax(220px, 1fr); gap: 10px 28px; align-items: center; padding-top: 12px; border-top: 1px solid var(--line); }
+.overview[hidden] { display: none; }
+.metrics { display: flex; flex-wrap: wrap; gap: 6px 28px; margin: 0; }
+.metrics div { display: flex; flex-direction: column; }
+.metrics dt { color: var(--muted); font-size: 12px; }
+.metrics dd { margin: 0; font-size: 17px; font-weight: 700; }
+.metrics dd small { font-size: 12px; font-weight: 400; color: var(--muted); margin-left: 4px; }
+.metrics dd.over { color: var(--fail); }
+.dist { display: flex; flex-direction: column; gap: 6px; }
+.dist-bar { display: flex; height: 10px; border-radius: 5px; overflow: hidden; background: var(--paper); }
+.dist-bar span { height: 100%; }
+.d-pass { background: #b9dcc7; }
+.d-warn { background: var(--warn); }
+.d-fail { background: var(--fail); }
+.dist-legend { color: var(--muted); font-size: 12px; }
+.flags { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: 6px; }
+.flag { padding: 2px 10px; border-radius: 999px; background: var(--paper); color: var(--muted); font-size: 13px; }
+.flag.on { background: var(--fail-soft); color: var(--fail); font-weight: 700; }
 
 /* 영상 + 문제 목록 */
 .review { display: grid; grid-template-columns: minmax(0, 1fr) 320px; gap: 16px; align-items: start; }
@@ -174,6 +194,33 @@ button, input { font: inherit; color: inherit; }
 .risk-chip.warn { background: var(--warn-soft); color: #8a5a00; }
 .risk-chip.fail { background: var(--fail-soft); color: var(--fail); font-weight: 700; }
 .keys { margin-left: auto; color: var(--muted); }
+
+/* 선택한 구간 상세 */
+.detail { display: flex; flex-direction: column; gap: 10px; padding-top: 12px; border-top: 1px solid var(--line); }
+.detail[hidden] { display: none; }
+.detail-head { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; }
+.detail-head b { font-size: 16px; }
+.tag { padding: 1px 8px; border-radius: 5px; font-size: 13px; font-weight: 700; color: #fff; }
+.tag.fail { background: var(--fail); }
+.tag.warn { background: var(--warn); }
+.thumbs { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+.thumbs[hidden] { display: none; }
+.thumbs figure { margin: 0; display: flex; flex-direction: column; gap: 4px; }
+.thumbs img { width: 100%; aspect-ratio: 16 / 9; object-fit: contain; background: #000; border-radius: 6px; border: 2px solid transparent; }
+.thumbs img:not([src]) { visibility: hidden; }
+.thumbs .key img { border-color: var(--ink); }
+.thumbs figcaption { font-size: 12px; color: var(--muted); text-align: center; }
+.thumbs .key figcaption { color: var(--ink); font-weight: 700; }
+.gauges { display: grid; grid-template-columns: repeat(3, 1fr); gap: 14px; }
+.gauge { display: flex; flex-direction: column; gap: 4px; }
+.gauge .g-top { display: flex; justify-content: space-between; align-items: baseline; font-size: 13px; color: var(--muted); }
+.gauge .g-top b { font-size: 16px; color: var(--ink); }
+.gauge.over .g-top b { color: var(--fail); }
+.gauge .g-bar { position: relative; height: 8px; border-radius: 4px; background: var(--paper); }
+.gauge .g-fill { position: absolute; inset: 0 auto 0 0; border-radius: 4px; background: var(--lum); }
+.gauge.over .g-fill { background: var(--fail); }
+.gauge .g-mark { position: absolute; top: -3px; bottom: -3px; width: 2px; background: var(--ink); }
+.gauge .g-note { font-size: 12px; color: var(--muted); }
 
 .issues { padding: 14px; display: flex; flex-direction: column; gap: 10px; max-height: calc(100vh - 200px); min-height: 0; }
 .issues-head { display: flex; align-items: center; justify-content: space-between; }
@@ -263,6 +310,7 @@ button, input { font: inherit; color: inherit; }
 
 @media (max-width: 960px) {
   .review { grid-template-columns: 1fr; }
+  .overview, .gauges { grid-template-columns: 1fr; }
   .issues { max-height: none; }
   .keys { display: none; }
 }

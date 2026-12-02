@@ -44,6 +44,19 @@
         <div class="progress" id="progress"><div id="progress-bar"></div></div>
         <p id="summary-sub" class="sub"></p>
       </div>
+      <div class="overview" id="overview" hidden>
+        <dl class="metrics">
+          <div><dt>FAIL 시간</dt><dd id="m-fail">—</dd></div>
+          <div><dt>최고 위험도</dt><dd id="m-risk">—</dd></div>
+          <div><dt>최대 1초 깜빡임</dt><dd id="m-flash">—</dd></div>
+          <div><dt>최대 깜빡임 면적</dt><dd id="m-area">—</dd></div>
+        </dl>
+        <div class="dist">
+          <div class="dist-bar" id="dist-bar" aria-hidden="true"><span class="d-pass"></span><span class="d-warn"></span><span class="d-fail"></span></div>
+          <p class="dist-legend" id="dist-legend"></p>
+        </div>
+        <p class="flags" id="flags"></p>
+      </div>
     </section>
 
     <div class="review">
@@ -59,6 +72,19 @@
           <span id="readout-time">0:00.00</span>
           <span id="readout-risk" class="risk-chip">위험도 —</span>
           <span class="keys">Space 재생·정지 &nbsp; ← → 이전·다음 문제</span>
+        </div>
+        <div class="detail" id="detail" hidden>
+          <div class="detail-head">
+            <span id="d-kind" class="tag"></span>
+            <b id="d-range"></b>
+            <span id="d-meta" class="sub"></span>
+          </div>
+          <div class="thumbs" id="thumbs">
+            <figure><img id="th-0" alt=""><figcaption id="tc-0">시작</figcaption></figure>
+            <figure class="key"><img id="th-1" alt=""><figcaption id="tc-1">최고 위험</figcaption></figure>
+            <figure><img id="th-2" alt=""><figcaption id="tc-2">끝</figcaption></figure>
+          </div>
+          <div class="gauges" id="gauges"></div>
         </div>
       </section>
 

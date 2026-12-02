@@ -12,7 +12,12 @@ const el = {
   video: $("video"), videoNote: $("video-note"), strip: $("strip"), time: $("readout-time"), risk: $("readout-risk"),
   list: $("issue-list"), listEmpty: $("issues-empty"), title: $("issues-title"), showWarn: $("show-warn"),
   prev: $("btn-prev"), next: $("btn-next"), chart: $("chart"), legend: $("legend"), details: $("details"),
+  overview: $("overview"), mFail: $("m-fail"), mRisk: $("m-risk"), mFlash: $("m-flash"), mArea: $("m-area"),
+  distBar: $("dist-bar"), distLegend: $("dist-legend"), flags: $("flags"),
+  detail: $("detail"), dKind: $("d-kind"), dRange: $("d-range"), dMeta: $("d-meta"), thumbs: $("thumbs"), gauges: $("gauges"),
 };
+const thumbImgs = [0, 1, 2].map((i) => $(`th-${i}`));
+const thumbCaps = [0, 1, 2].map((i) => $(`tc-${i}`));
 
 let CFG = { ymax: 3.5, pass_line: 0.45, risk_fail: 0.5, risk_max: 3.4, fail_transitions: 7, bands: [0.25, 0.45, 0.65] };
 fetch("/api/config").then((r) => r.json()).then((c) => { CFG = c; redraw(); }).catch(() => {});
@@ -53,12 +58,26 @@ function busy() {
   el.sub.textContent = "분석 중에는 다른 영상을 넣을 수 없어요. 분석을 중지하거나 끝난 뒤에 넣어 주세요.";
   return true;
 }
+// 구간 썸네일은 화면에 없는 보조 비디오로 찍는다 (메인 영상의 재생 위치를 건드리지 않게)
+const thumbVideo = document.createElement("video");
+thumbVideo.muted = true;
+thumbVideo.preload = "auto";
+thumbVideo.playsInline = true;
+const thumbCache = new Map();
+let thumbQueue = Promise.resolve(), thumbToken = 0;
+
 function setVideo(src) {
   if (S.url) { URL.revokeObjectURL(S.url); S.url = null; }
   el.videoNote.hidden = true;
   el.video.hidden = false;
   if (src) el.video.src = src; else el.video.removeAttribute("src");
   el.video.load();
+  setThumbSource(src);
+}
+function setThumbSource(src) {
+  thumbCache.clear();
+  if (src) thumbVideo.src = src; else thumbVideo.removeAttribute("src");
+  thumbVideo.load();
 }
 function pick(f) {
   if (!f || busy()) return;
@@ -66,6 +85,7 @@ function pick(f) {
   setVideo(null);
   S.url = URL.createObjectURL(f);
   el.video.src = S.url;
+  setThumbSource(S.url);
   el.fileName.textContent = f.name;
   start({ file: f });
 }
@@ -102,6 +122,8 @@ function setPhase(phase) {
   el.btnNew.hidden = phase === "running" || phase === "empty";
   el.urlForm2.hidden = phase === "running" || phase === "empty";
   el.progress.hidden = phase !== "running";
+  el.overview.hidden = phase !== "done";
+  el.detail.hidden = true;
 }
 function setVerdict(text, cls) { el.verdict.textContent = text; el.verdict.className = `verdict ${cls || ""}`; }
 
@@ -217,16 +239,12 @@ function finish(r) {
   } else {
     el.line.textContent = warns.length ? `기준을 넘는 깜빡임은 없어요. 경고 구간 ${warns.length}개는 참고용이에요.` : "기준을 넘는 깜빡임이 없어요.";
   }
-  const top = r.segments.reduce((a, g) => (!a || g.risk > a.risk ? g : a), null);
-  el.sub.textContent = [
-    top ? `가장 높은 위험도 ${top.risk.toFixed(1)} (${fmt(top.peak)})` : null,
+  el.sub.textContent = [                                    // 최고 위험도는 아래 요약 지표에 있다
     `영상 길이 ${fmt(S.duration, 0)}`,
     `${r.fps.toFixed(2).replace(/\.?0+$/, "")}fps, ${r.frames}프레임`,
   ].filter(Boolean).join(", ");
-  const yn = (b) => (b ? "있음" : "없음");
-  el.details.textContent =
-    `1초 안 최대 전환 ${r.flash_max}회 (FAIL 기준 ${r.fail_transitions}회). 휘도 FAIL ${yn(r.luminance_fail)}, ` +
-    `적색 FAIL ${yn(r.red_fail)}, 지속 깜빡임 경고 ${yn(r.extended_warn)}. 그래프의 전환 수는 ${r.fail_transitions}회가 위험도 0.5 높이에 오도록 그렸어요.`;
+  renderOverview(r);
+  el.details.textContent = `그래프의 전환 수는 FAIL 기준인 ${r.fail_transitions}회가 위험도 0.5 높이에 오도록 그렸어요. 세로축은 0~3.5로 고정이에요.`;
   renderIssues();
   const firstFail = S.visible.findIndex((g) => g.kind === "FAIL");
   if (S.visible.length) select(Math.max(0, firstFail), true);   // 첫 FAIL 구간(없으면 첫 경고)으로 바로 이동
@@ -234,8 +252,105 @@ function finish(r) {
   redraw();
 }
 
+// ── 영상 전체 요약 ──
+const secText = (sec) => (sec < 60 ? `${sec.toFixed(2)}초` : fmt(sec));
+const pctText = (x) => `${(x * 100).toFixed(x > 0 && x < 0.01 ? 1 : 0)}%`;
+function metric(dd, main, small, over) {
+  dd.textContent = main;
+  if (small) { const sm = document.createElement("small"); sm.textContent = small; dd.appendChild(sm); }
+  dd.classList.toggle("over", !!over);
+}
+function renderOverview(r) {
+  const o = r.overview, d = Math.max(o.duration, 1e-6);
+  metric(el.mFail, secText(o.fail_sec), `영상의 ${pctText(o.fail_sec / d)}`, o.fail_sec > 0);
+  metric(el.mRisk, o.max_risk.toFixed(1), o.max_risk > 0 ? fmt(o.max_risk_at) : "", o.max_risk >= CFG.risk_fail);
+  metric(el.mFlash, `${(o.max_transitions / 2).toFixed(1)}회`, `전환 ${o.max_transitions}회`, o.max_transitions >= r.fail_transitions);
+  metric(el.mArea, pctText(o.max_area), `기준 ${pctText(o.area_threshold)}`, o.max_area > o.area_threshold);
+  const fail = o.fail_sec / d, warn = o.warn_sec / d, pass = Math.max(0, 1 - fail - warn);
+  const [p, w, f] = el.distBar.children;
+  p.style.width = `${pass * 100}%`; w.style.width = `${warn * 100}%`; f.style.width = `${fail * 100}%`;
+  el.distLegend.textContent = `PASS ${pctText(pass)}   경고 ${pctText(warn)}   FAIL ${pctText(fail)}  (영상 시간 기준)`;
+  el.flags.textContent = "";
+  for (const [label, on] of [["휘도 FAIL", r.luminance_fail], ["적색 FAIL", r.red_fail], ["지속 깜빡임 경고", r.extended_warn]]) {
+    const span = document.createElement("span");
+    span.className = `flag ${on ? "on" : ""}`;
+    span.textContent = `${label} ${on ? "있음" : "없음"}`;
+    el.flags.appendChild(span);
+  }
+}
+
+// ── 선택한 구간 상세 ──
+function gauge(label, value, frac, mark, over, note) {
+  const g = document.createElement("div");
+  g.className = `gauge ${over ? "over" : ""}`;
+  g.innerHTML = `<div class="g-top"><span></span><b></b></div>
+    <div class="g-bar"><div class="g-fill"></div><div class="g-mark"></div></div><div class="g-note"></div>`;
+  g.querySelector(".g-top span").textContent = label;
+  g.querySelector(".g-top b").textContent = value;
+  g.querySelector(".g-fill").style.width = `${Math.min(1, frac) * 100}%`;
+  g.querySelector(".g-mark").style.left = `calc(${mark * 100}% - 1px)`;
+  g.querySelector(".g-note").textContent = note;
+  return g;
+}
+function renderDetail(g) {
+  if (!g || S.phase !== "done") { el.detail.hidden = true; return; }
+  el.detail.hidden = false;
+  el.dKind.textContent = g.kind === "FAIL" ? "FAIL" : "경고";
+  el.dKind.className = `tag ${g.kind === "FAIL" ? "fail" : "warn"}`;
+  el.dRange.textContent = `${fmt(g.start)} ~ ${fmt(g.end)}`;
+  el.dMeta.textContent = `${g.duration.toFixed(2)}초, ${g.channel === "red" ? "적색" : "휘도"} 깜빡임`;
+  const ft = S.result.fail_transitions, area = S.result.overview.area_threshold;
+  el.gauges.replaceChildren(
+    gauge("위험도", g.risk.toFixed(1), g.risk / CFG.risk_max, CFG.risk_fail / CFG.risk_max, g.risk >= CFG.risk_fail, `0.5 이상이면 FAIL`),
+    gauge("1초 깜빡임", `${(g.transitions / 2).toFixed(1)}회`, g.transitions / 16, ft / 16, g.transitions >= ft, `전환 ${g.transitions}회, 3회 초과(전환 ${ft}회)면 위험`),
+    gauge("깜빡임 면적", pctText(g.area), g.area, area, g.area > area, `시야 10° 범위 대비, ${pctText(area)} 넘으면 위험`),
+  );
+  const caps = [`시작 ${fmt(g.start)}`, `최고 위험 ${fmt(g.peak)}`, `끝 ${fmt(g.end)}`];
+  thumbCaps.forEach((c, i) => { c.textContent = caps[i]; });
+  loadThumbs(g);
+}
+
+function grabFrame(time) {
+  return new Promise((resolve, reject) => {
+    const onSeeked = () => {
+      thumbVideo.removeEventListener("error", onError);
+      const w = 320, h = Math.round((w * (thumbVideo.videoHeight || 9)) / (thumbVideo.videoWidth || 16));
+      const c = document.createElement("canvas");
+      c.width = w; c.height = h;
+      c.getContext("2d").drawImage(thumbVideo, 0, 0, w, h);
+      resolve(c.toDataURL("image/jpeg", 0.8));
+    };
+    const onError = () => { thumbVideo.removeEventListener("seeked", onSeeked); reject(new Error("thumb")); };
+    thumbVideo.addEventListener("seeked", onSeeked, { once: true });
+    thumbVideo.addEventListener("error", onError, { once: true });
+    thumbVideo.currentTime = time;
+  });
+}
+function loadThumbs(g) {
+  const token = ++thumbToken;
+  thumbImgs.forEach((img) => img.removeAttribute("src"));
+  if (el.video.hidden || !thumbVideo.getAttribute("src")) { el.thumbs.hidden = true; return; }
+  el.thumbs.hidden = false;
+  const key = `${g.start}|${g.end}`;
+  // 보조 비디오 하나로 차례대로 찍는다 — 빠르게 다른 구간을 누르면 앞 요청은 건너뛴다
+  thumbQueue = thumbQueue.then(async () => {
+    if (token !== thumbToken) return;
+    let shots = thumbCache.get(key);
+    if (!shots) {
+      if (thumbVideo.readyState < 1) await new Promise((r) => thumbVideo.addEventListener("loadedmetadata", r, { once: true }));
+      shots = [];
+      for (const t of [g.start, g.peak, g.end]) {
+        if (token !== thumbToken) return;
+        shots.push(await grabFrame(Math.min(t + S.dt / 2, Math.max(0, thumbVideo.duration - 0.01))));
+      }
+      thumbCache.set(key, shots);
+    }
+    if (token === thumbToken) shots.forEach((u, i) => { thumbImgs[i].src = u; });
+  }).catch(() => { if (token === thumbToken) el.thumbs.hidden = true; });
+}
+
 // ── 문제 목록 ──
-el.showWarn.addEventListener("change", () => { renderIssues(); redraw(); });
+el.showWarn.addEventListener("change", () => { renderIssues(); renderDetail(S.visible[S.current]); redraw(); });
 
 function renderIssues() {
   const showWarn = el.showWarn.checked;
@@ -282,6 +397,7 @@ function select(i, seek) {
     el.video.currentTime = g.peak + S.dt / 2;              // 프레임 한가운데로
   }
   showReadout(g.peak);
+  renderDetail(g);
   redraw();
 }
 el.prev.addEventListener("click", () => select(S.current - 1, true));
@@ -312,7 +428,7 @@ function seekTo(time) {
   showReadout(time);
   // 그 시간이 들어 있는 문제 구간을 고른다
   const i = S.visible.findIndex((g) => time >= g.start && time <= g.end + S.dt);
-  if (i >= 0) { S.current = i; updateNav(); el.list.children[i]?.scrollIntoView({ block: "nearest" }); }
+  if (i >= 0) { S.current = i; updateNav(); el.list.children[i]?.scrollIntoView({ block: "nearest" }); renderDetail(S.visible[i]); }
   redraw();
 }
 let raf = 0;
