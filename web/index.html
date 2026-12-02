@@ -71,7 +71,18 @@
         <div class="readout">
           <span id="readout-time">0:00.00</span>
           <span id="readout-risk" class="risk-chip">위험도 —</span>
-          <span class="keys">Space 재생·정지 &nbsp; ← → 이전·다음 문제</span>
+          <div class="playctl">
+            <button class="icon-btn sm" id="btn-frame-prev" title="이전 프레임 (,)" aria-label="이전 프레임">⟨</button>
+            <button class="icon-btn sm" id="btn-frame-next" title="다음 프레임 (.)" aria-label="다음 프레임">⟩</button>
+            <div class="speed" id="speed" role="group" aria-label="재생 속도">
+              <button data-rate="1" class="on">1×</button>
+              <button data-rate="0.5">0.5×</button>
+              <button data-rate="0.25">0.25×</button>
+              <button data-rate="0.1">0.1×</button>
+            </div>
+            <button class="toggle-btn" id="btn-loop" aria-pressed="false" title="선택한 문제 구간을 반복 재생 (L)">구간 반복</button>
+          </div>
+          <span class="keys" title="Space 재생·정지, ← → 이전·다음 문제, , . 한 프레임, L 구간 반복">단축키 Space ← → , . L</span>
         </div>
         <div class="detail" id="detail" hidden>
           <div class="detail-head">
@@ -105,6 +116,12 @@
     <section class="chart-card">
       <div class="chart-head">
         <h2>위험도 그래프</h2>
+        <div class="zoom" role="group" aria-label="그래프 확대">
+          <button class="icon-btn sm" id="btn-zoom-out" title="축소" aria-label="축소">−</button>
+          <button class="icon-btn sm" id="btn-zoom-in" title="확대 (그래프 위에서 휠)" aria-label="확대">+</button>
+          <button class="btn sm" id="btn-zoom-reset">전체 보기</button>
+          <span id="zoom-range" class="sub"></span>
+        </div>
         <div class="legend" id="legend">
           <button data-series="lr" class="on"><i class="sw lum dot"></i>휘도 위험도</button>
           <button data-series="rr" class="on"><i class="sw red dot"></i>적색 위험도</button>

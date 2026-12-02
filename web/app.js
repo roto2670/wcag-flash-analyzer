@@ -15,6 +15,8 @@ const el = {
   overview: $("overview"), mFail: $("m-fail"), mRisk: $("m-risk"), mFlash: $("m-flash"), mArea: $("m-area"),
   distBar: $("dist-bar"), distLegend: $("dist-legend"), flags: $("flags"),
   detail: $("detail"), dKind: $("d-kind"), dRange: $("d-range"), dMeta: $("d-meta"), thumbs: $("thumbs"), gauges: $("gauges"),
+  framePrev: $("btn-frame-prev"), frameNext: $("btn-frame-next"), speed: $("speed"), loop: $("btn-loop"),
+  zoomIn: $("btn-zoom-in"), zoomOut: $("btn-zoom-out"), zoomReset: $("btn-zoom-reset"), zoomRange: $("zoom-range"),
 };
 const thumbImgs = [0, 1, 2].map((i) => $(`th-${i}`));
 const thumbCaps = [0, 1, 2].map((i) => $(`tc-${i}`));
@@ -27,6 +29,8 @@ const S = {
   t: [], lr: [], rr: [], lc: [], rc: [], ext: null,
   total: 0, dt: 0, duration: 0, segments: [], visible: [], current: -1,
   hidden: new Set(), result: null,
+  view: null,                 // 그래프가 보여주는 시간 범위 [시작, 끝] (null = 전체)
+  loop: false,                // 선택한 구간 반복 재생
 };
 
 // ── 시간 ──
@@ -109,7 +113,9 @@ window.addEventListener("dragleave", () => { dragDepth = Math.max(0, dragDepth -
 window.addEventListener("dragover", (e) => e.preventDefault());
 window.addEventListener("drop", (e) => { e.preventDefault(); dragDepth = 0; el.overlay.hidden = true; pick(e.dataTransfer.files[0]); });
 
-el.video.addEventListener("error", () => { if (el.video.getAttribute("src")) { el.video.hidden = true; el.videoNote.hidden = false; } });
+el.video.addEventListener("error", () => {
+  if (el.video.getAttribute("src")) { el.video.hidden = true; el.videoNote.hidden = false; updateLoopButton(); }
+});
 el.video.addEventListener("loadedmetadata", redraw);
 
 // ── 화면 단계 ──
@@ -124,12 +130,15 @@ function setPhase(phase) {
   el.progress.hidden = phase !== "running";
   el.overview.hidden = phase !== "done";
   el.detail.hidden = true;
+  updateLoopButton();
 }
 function setVerdict(text, cls) { el.verdict.textContent = text; el.verdict.className = `verdict ${cls || ""}`; }
 
 // ── 분석 ──
 function start(src) {
-  Object.assign(S, { t: [], lr: [], rr: [], lc: [], rc: [], ext: null, total: 0, dt: 0, duration: 0, segments: [], visible: [], current: -1, result: null });
+  Object.assign(S, { t: [], lr: [], rr: [], lc: [], rc: [], ext: null, total: 0, dt: 0, duration: 0, segments: [], visible: [], current: -1, result: null, view: null });
+  setLoop(false);
+  updateZoomLabel();
   setPhase("running");
   setVerdict(src.url ? "다운로드 중" : "업로드 중", "running");
   el.line.textContent = src.url ? "YouTube 영상을 내려받고 있어요." : "영상을 분석 서버로 보내고 있어요.";
@@ -393,11 +402,18 @@ function select(i, seek) {
   el.list.children[i]?.scrollIntoView({ block: "nearest" });
   const g = S.visible[i];
   if (seek !== false && !el.video.hidden) {
-    el.video.pause();
-    el.video.currentTime = g.peak + S.dt / 2;              // 프레임 한가운데로
+    if (S.loop) {                                          // 반복 중이면 새 구간을 처음부터 반복
+      el.video.currentTime = loopRange()[0];
+      el.video.play();
+    } else {
+      el.video.pause();
+      el.video.currentTime = g.peak + S.dt / 2;            // 프레임 한가운데로
+    }
   }
+  ensureVisible(g.peak);
   showReadout(g.peak);
   renderDetail(g);
+  updateLoopButton();
   redraw();
 }
 el.prev.addEventListener("click", () => select(S.current - 1, true));
@@ -409,7 +425,54 @@ window.addEventListener("keydown", (e) => {
   if (e.key === "ArrowLeft") { e.preventDefault(); select(S.current - 1, true); }
   else if (e.key === "ArrowRight") { e.preventDefault(); select(S.current + 1, true); }
   else if (e.key === " " && !el.video.hidden) { e.preventDefault(); el.video.paused ? el.video.play() : el.video.pause(); }
+  else if (e.key === ",") { e.preventDefault(); stepFrame(-1); }
+  else if (e.key === ".") { e.preventDefault(); stepFrame(1); }
+  else if (e.key === "l" || e.key === "L") { e.preventDefault(); if (!el.loop.disabled) setLoop(!S.loop); }
 });
+
+// ── 재생 제어: 프레임 이동 · 속도 · 구간 반복 ──
+const frameDt = () => S.dt || 1 / 30;
+function stepFrame(dir) {
+  if (el.video.hidden) return;
+  el.video.pause();
+  el.video.currentTime = Math.max(0, Math.min(el.video.duration || xMax(), el.video.currentTime + dir * frameDt()));
+}
+el.framePrev.addEventListener("click", () => stepFrame(-1));
+el.frameNext.addEventListener("click", () => stepFrame(1));
+
+el.speed.addEventListener("click", (e) => {
+  const b = e.target.closest("button[data-rate]");
+  if (!b) return;
+  el.video.playbackRate = Number(b.dataset.rate);
+  for (const x of el.speed.children) x.classList.toggle("on", x === b);
+});
+
+const LOOP_PAD = 0.3;                                      // 구간 앞뒤 여유 (초) — 깜빡임 전후 장면도 보이게
+function loopRange() {
+  const g = S.visible[S.current];
+  if (!g) return null;
+  return [Math.max(0, g.start - LOOP_PAD), Math.min(el.video.duration || xMax(), g.end + S.dt + LOOP_PAD)];
+}
+function updateLoopButton() {
+  el.loop.disabled = el.video.hidden || S.phase !== "done" || !S.visible[S.current];
+  if (el.loop.disabled && S.loop) setLoop(false);
+}
+function setLoop(on) {
+  S.loop = on;
+  el.loop.setAttribute("aria-pressed", on ? "true" : "false");
+  if (on) {
+    const r = loopRange();
+    if (!r) return setLoop(false);
+    el.video.currentTime = r[0];
+    el.video.play();
+  }
+}
+el.loop.addEventListener("click", () => setLoop(!S.loop));
+function enforceLoop() {
+  if (!S.loop || el.video.paused) return;
+  const r = loopRange();
+  if (r && (el.video.currentTime >= r[1] || el.video.currentTime < r[0] - 0.05)) el.video.currentTime = r[0];
+}
 
 // ── 재생 위치 ──
 function playhead() { return el.video.hidden ? S.seek || 0 : el.video.currentTime; }
@@ -424,6 +487,9 @@ function showReadout(time) {
 function seekTo(time) {
   time = Math.max(0, Math.min(xMax(), time));
   S.seek = time;
+  ensureVisible(time);
+  const lr = S.loop && loopRange();                        // 반복 구간 밖을 누르면 반복을 끈다
+  if (lr && (time < lr[0] || time > lr[1])) setLoop(false);
   if (!el.video.hidden) el.video.currentTime = time;
   showReadout(time);
   // 그 시간이 들어 있는 문제 구간을 고른다
@@ -432,7 +498,12 @@ function seekTo(time) {
   redraw();
 }
 let raf = 0;
-function tick() { showReadout(playhead()); drawStrip(); drawChart(); raf = el.video.paused ? 0 : requestAnimationFrame(tick); }
+function tick() {
+  enforceLoop();
+  if (S.view && !S.loop) ensureVisible(playhead());        // 재생 중 화면 밖으로 나가면 따라간다
+  showReadout(playhead()); drawStrip(); drawChart();
+  raf = el.video.paused ? 0 : requestAnimationFrame(tick);
+}
 el.video.addEventListener("play", () => { if (!raf) raf = requestAnimationFrame(tick); });
 el.video.addEventListener("seeked", () => { showReadout(playhead()); redraw(); });
 el.video.addEventListener("timeupdate", () => { if (!raf) { showReadout(playhead()); redraw(); } });
@@ -442,7 +513,74 @@ let scrubbing = false;
 el.strip.addEventListener("pointerdown", (e) => { if (!S.t.length) return; scrubbing = true; el.strip.setPointerCapture(e.pointerId); seekTo(canvasX(el.strip, e)); });
 el.strip.addEventListener("pointermove", (e) => { if (scrubbing) seekTo(canvasX(el.strip, e)); });
 el.strip.addEventListener("pointerup", () => { scrubbing = false; });
-el.chart.addEventListener("click", (e) => { if (S.t.length) seekTo(canvasX(el.chart, e)); });
+// ── 그래프 확대 · 이동 ──
+const CHART_L = 34, CHART_B = 22, CHART_T = 6;            // 그래프 여백 (왼쪽 눈금, 아래 눈금, 위)
+const MIN_SPAN = 0.5;                                      // 가장 많이 확대했을 때 보이는 시간 (초)
+function viewRange() { return S.view || [0, xMax()]; }
+function chartTime(e) {                                    // 그래프 위 마우스 위치 → 시간
+  const r = el.chart.getBoundingClientRect();
+  const [v0, v1] = viewRange();
+  return v0 + ((e.clientX - r.left - CHART_L) / Math.max(1, r.width - CHART_L)) * (v1 - v0);
+}
+function setView(x0, x1) {
+  const full = xMax();
+  let span = Math.max(MIN_SPAN, Math.min(full, x1 - x0));
+  if (span >= full - 1e-6) { S.view = null; }
+  else {
+    x0 = Math.max(0, Math.min(full - span, x0));
+    S.view = [x0, x0 + span];
+  }
+  updateZoomLabel();
+  scheduleRedraw();
+}
+function zoomAt(center, factor) {
+  const [v0, v1] = viewRange();
+  const span = Math.max(MIN_SPAN, Math.min(xMax(), (v1 - v0) * factor));
+  const f = (center - v0) / Math.max(1e-6, v1 - v0);    // 커서 아래 시간이 그대로 있게
+  setView(center - f * span, center - f * span + span);
+}
+function ensureVisible(time) {                             // 확대 비율은 그대로, 화면 밖이면 그 시간을 가운데로
+  if (!S.view) return;
+  const [v0, v1] = S.view;
+  if (time < v0 || time > v1) { const half = (v1 - v0) / 2; setView(time - half, time + half); }
+}
+function updateZoomLabel() {
+  el.zoomRange.textContent = S.view ? `${fmt(S.view[0], 1)} ~ ${fmt(S.view[1], 1)} 보는 중` : "";
+  el.zoomReset.disabled = !S.view;
+}
+const zoomCenter = () => { const [v0, v1] = viewRange(); const p = playhead(); return p >= v0 && p <= v1 ? p : (v0 + v1) / 2; };
+el.zoomIn.addEventListener("click", () => zoomAt(zoomCenter(), 0.5));
+el.zoomOut.addEventListener("click", () => zoomAt(zoomCenter(), 2));
+el.zoomReset.addEventListener("click", () => setView(0, xMax()));
+el.chart.addEventListener("wheel", (e) => {
+  if (!S.t.length) return;
+  e.preventDefault();
+  zoomAt(chartTime(e), e.deltaY > 0 ? 1.25 : 0.8);
+}, { passive: false });
+
+// 끌면 좌우 이동, 짧게 누르면 그 시점으로 이동
+let drag = null;
+el.chart.addEventListener("pointerdown", (e) => {
+  if (!S.t.length) return;
+  drag = { x: e.clientX, view: viewRange(), moved: false };
+  el.chart.setPointerCapture(e.pointerId);
+});
+el.chart.addEventListener("pointermove", (e) => {
+  if (!drag) return;
+  const dx = e.clientX - drag.x;
+  if (!drag.moved && Math.abs(dx) < 4) return;
+  if (!S.view) return;                                     // 전체 보기에서는 옮길 곳이 없다
+  drag.moved = true;
+  el.chart.classList.add("panning");
+  const [v0, v1] = drag.view;
+  const dt = (-dx / Math.max(1, el.chart.clientWidth - CHART_L)) * (v1 - v0);
+  setView(v0 + dt, v1 + dt);
+});
+el.chart.addEventListener("pointerup", (e) => {
+  if (drag && !drag.moved) seekTo(chartTime(e));
+  drag = null;
+  el.chart.classList.remove("panning");
+});
 
 // ── 그리기 ──
 let pending = false;
@@ -489,6 +627,13 @@ function drawStrip() {
       else if (r > 0 && showWarn) { ctx.globalAlpha = 0.3 + Math.min(1, r / 0.4) * 0.55; ctx.fillStyle = C.warn; ctx.fillRect(x, 6, 1, H - 12); ctx.globalAlpha = 1; }
     }
   }
+  if (S.view) {                                            // 그래프가 확대해서 보고 있는 범위
+    const a = (S.view[0] / X) * W, b = (S.view[1] / X) * W;
+    ctx.fillStyle = "rgba(255, 255, 255, 0.55)";
+    ctx.fillRect(0, 0, a, H); ctx.fillRect(b, 0, W - b, H);
+    ctx.strokeStyle = "rgba(23, 32, 42, 0.45)"; ctx.lineWidth = 1; ctx.setLineDash([3, 3]);
+    ctx.strokeRect(a + 0.5, 0.5, Math.max(2, b - a - 1), H - 1); ctx.setLineDash([]);
+  }
   const g = S.visible[S.current];
   if (g && S.phase === "done") {
     const a = (g.start / X) * W, b = ((g.end + S.dt) / X) * W;
@@ -502,7 +647,7 @@ function drawStrip() {
 }
 
 function tickStep(span, width) {
-  const steps = [0.5, 1, 2, 5, 10, 15, 30, 60, 120, 300, 600, 1200];
+  const steps = [0.1, 0.2, 0.5, 1, 2, 5, 10, 15, 30, 60, 120, 300, 600, 1200];
   const want = span / Math.max(1, width / 90);
   return steps.find((s) => s >= want) || steps[steps.length - 1];
 }
@@ -512,11 +657,11 @@ function drawChart() {
   const c = setup(el.chart);
   if (!c) return;
   const { ctx, W, H } = c;
-  const L = 34, B = 22, T = 6;
+  const L = CHART_L, B = CHART_B, T = CHART_T;
   const pw = W - L, ph = H - B - T;
-  const X = xMax();
+  const [X0, X1] = viewRange();
   const ymax = CFG.ymax;                                     // GUI와 같은 0~3.5 고정 — 그래프 높이를 그대로 비교할 수 있게
-  const px = (t) => L + (t / X) * pw;
+  const px = (t) => L + ((t - X0) / (X1 - X0)) * pw;
   const py = (v) => T + ph - (Math.min(v, ymax) / ymax) * ph;
 
   ctx.fillStyle = "#fdf2f4"; ctx.fillRect(L, T, pw, py(CFG.pass_line) - T);
@@ -533,12 +678,12 @@ function drawChart() {
     ctx.fillText(v.toFixed(1), L - 6, y);
   }
   // 가로축 눈금
-  const step = tickStep(X, pw);
+  const step = tickStep(X1 - X0, pw);
   ctx.textAlign = "center"; ctx.textBaseline = "top";
-  for (let t = 0; t <= X; t += step) {
+  for (let t = Math.ceil(X0 / step) * step; t <= X1 + 1e-9; t += step) {
     const x = Math.round(px(t)) + 0.5;
     ctx.beginPath(); ctx.moveTo(x, T); ctx.lineTo(x, T + ph); ctx.stroke();
-    ctx.fillText(fmt(t, step < 1 ? 1 : 0), x, T + ph + 5);
+    ctx.fillText(fmt(t, step < 0.5 ? 2 : step < 1 ? 1 : 0), x, T + ph + 5);
   }
   // FAIL 기준선
   const yl = Math.round(py(CFG.pass_line)) + 0.5;
@@ -546,6 +691,8 @@ function drawChart() {
   ctx.fillStyle = C.fail; ctx.textAlign = "right"; ctx.textBaseline = "bottom";
   ctx.fillText("FAIL 기준 0.5", W - 6, yl - 3);
 
+  ctx.save();                                               // 그래프 영역 밖(눈금 자리)으로 선이 나가지 않게
+  ctx.beginPath(); ctx.rect(L, 0, pw, T + ph); ctx.clip();
   // 선택한 문제 구간
   const g = S.visible[S.current];
   if (g && S.phase === "done") {
@@ -565,16 +712,19 @@ function drawChart() {
     const x = Math.round(px(playhead())) + 0.5;
     ctx.strokeStyle = C.ink; ctx.lineWidth = 1.5; ctx.beginPath(); ctx.moveTo(x, T); ctx.lineTo(x, T + ph); ctx.stroke();
   }
+  ctx.restore();
 }
 
 function series(ctx, values, f, color, width, dash, px, py, alpha) {
   const t = S.t, n = Math.min(values.length, t.length);
   if (n < 2) return;
+  const [v0, v1] = viewRange();                            // 보이는 범위(+앞뒤 한 점)만 그린다
+  const i0 = Math.max(0, indexAt(v0) - 1), i1 = Math.min(n - 1, Math.max(0, indexAt(v1)) + 1);
   ctx.save();
   ctx.globalAlpha = alpha; ctx.strokeStyle = color; ctx.lineWidth = width; ctx.lineJoin = "round";
   ctx.setLineDash(dash || []); ctx.lineCap = dash ? "round" : "butt";
-  ctx.beginPath(); ctx.moveTo(px(t[0]), py(f(values[0])));
-  for (let i = 1; i < n; i++) ctx.lineTo(px(t[i]), py(f(values[i])));
+  ctx.beginPath(); ctx.moveTo(px(t[i0]), py(f(values[i0])));
+  for (let i = i0 + 1; i <= i1; i++) ctx.lineTo(px(t[i]), py(f(values[i])));
   ctx.stroke();
   ctx.restore();
 }
