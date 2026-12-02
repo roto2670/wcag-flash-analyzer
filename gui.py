@@ -1,5 +1,5 @@
 """
-gui.py — PEAT 분석 GUI (PyQt5 + pyqtgraph)
+gui.py — 깜빡임 분석 GUI (PyQt5 + pyqtgraph)
 실시간 차트와 WCAG 2.3.1 판정을 제공하는 데스크탑 애플리케이션.
 Nuitka로 exe 빌드 가능.
 """
@@ -168,7 +168,7 @@ class DownloadWorker(QThread):
         return ""
 
 
-class PEATMainWindow(QMainWindow):
+class MainWindow(QMainWindow):
     def __init__(self):
         super().__init__()
         self.setWindowTitle("WCAG 2.3.1 Flash Analysis")
@@ -266,7 +266,7 @@ class PEATMainWindow(QMainWindow):
         self.spin_downsample.setToolTip("N번째 프레임만 처리 (속도↑, 정밀도↓)")
         opt_row.addWidget(self.spin_downsample)
 
-        # PEAT 'Show warnings'처럼 경고 수준(위험도 0.1~0.4) 표시를 끌 수 있게 (2차 QA 기능 외 #7)
+        # 'Show warnings'처럼 경고 수준(위험도 0.1~0.4) 표시를 끌 수 있게 (2차 QA 기능 외 #7)
         self.chk_warnings = QCheckBox("경고(CAUTION) 표시")
         self.chk_warnings.setChecked(True)
         self.chk_warnings.setToolTip("끄면 FAIL 구간만 목록에 나오고, 그래프 점선의 경고 수준(0.5 미만)을 숨깁니다")
@@ -317,7 +317,7 @@ class PEATMainWindow(QMainWindow):
         self.plot_widget.getViewBox().enableAutoRange(axis='xy', enable=False)
         self.plot_widget.setXRange(0, 1)
 
-        # 밴드 — 공식 PEAT 결과창 실측(engine.CHART_BANDS): PASS·FAIL은 밝게, CAUTION 두 칸은 어둡게
+        # 밴드 — 기준 결과창 실측(engine.CHART_BANDS): PASS·FAIL은 밝게, CAUTION 두 칸은 어둡게
         lo = 0.0
         for hi, color, label in zip(CHART_BANDS, ["#c9ccd0", "#b3b7bb", "#b3b7bb"],
                                     ["PASS", "CAUTION (PASS)", "CAUTION (FAIL)"]):
@@ -635,7 +635,7 @@ class PEATMainWindow(QMainWindow):
         self.progress_bar.setValue(current)
 
     def _draw_band_curves(self, t, lum_act, red_act, lum_raw, red_raw, lum_risk=None, red_risk=None):
-        """곡선 갱신 — engine.py plot_unified와 같은 규칙(공식 PEAT 결과창 실측).
+        """곡선 갱신 — engine.py plot_unified와 같은 규칙(기준 결과창 실측).
         점선 = 위험도 그대로, 실선 = 전환 수 × 0.5/7. 세로축은 위험도 0~3.5."""
         zero = np.zeros(len(t), dtype=np.float32)
         lum_risk = zero if lum_risk is None else np.asarray(lum_risk, dtype=np.float32)
@@ -661,7 +661,7 @@ class PEATMainWindow(QMainWindow):
             self.lum_risk.append(data.get("lum_risk", 0.0))
             self.red_risk.append(data.get("red_risk", 0.0))
         data = batch[-1]
-        # 가로축은 영상 전체 길이로 한 번만 잡는다 (PEAT처럼 왼쪽부터 채워짐). 매번 setXRange하면
+        # 가로축은 영상 전체 길이로 한 번만 잡는다 (왼쪽부터 채워짐). 매번 setXRange하면
         # 눈금·격자 재계산이 분석 스레드를 붙잡아 90초 영상이 28초 → 140초가 됐다.
         if not self._xrange_set and data["processed"] > 1:
             dt = data["time"] / (data["processed"] - 1)
@@ -882,7 +882,7 @@ class PEATMainWindow(QMainWindow):
     # ──────────────────────────────────────────────────────────────────
     def _peak_time(self, start, end):
         """구간 안에서 휘도·적색 위험도가 가장 높은 프레임의 시간 (동률이면 앞쪽).
-        PEAT 'jump to next defect'처럼 대표 프레임을 보여주기 위함 (2차 QA 결과 #1)."""
+        'jump to next defect'처럼 대표 프레임을 보여주기 위함 (2차 QA 결과 #1)."""
         t = np.asarray(self.times)
         risk = np.maximum(np.asarray(self.lum_risk, dtype=np.float32), np.asarray(self.red_risk, dtype=np.float32))
         inside = np.flatnonzero((t >= start) & (t <= end))
@@ -931,7 +931,7 @@ class PEATMainWindow(QMainWindow):
 
     def _get_risk_segments(self, times, lum_counts, red_counts, lum_risk, red_risk, warnings=True):
         """[(시작, 끝, 'FAIL'|'WARN')]. FAIL = 판정 전환 수 ≥7, 경고 = 위험도 0.1~0.4(FAIL 아님).
-        warnings=False면 FAIL만 (PEAT Show warnings 끔)."""
+        warnings=False면 FAIL만 (Show warnings 끔)."""
         fail = np.maximum(lum_counts, red_counts) >= FAIL_TRANSITIONS
         segs = [(s, e, "FAIL") for s, e in self._runs(times, fail)]
         if warnings:
@@ -1319,7 +1319,7 @@ def main():
         }
     """)
 
-    window = PEATMainWindow()
+    window = MainWindow()
     window.show()
     # 명령줄에 영상 경로를 주면 드롭과 같이 바로 분석 시작
     if len(sys.argv) > 1 and os.path.isfile(sys.argv[1]):

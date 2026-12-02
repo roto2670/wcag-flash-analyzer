@@ -1,9 +1,8 @@
 """
-engine.py — 광과민성 발작 분석 엔진 (PEAT fpaCore 수식 재구현)
+engine.py — 광과민성 발작 분석 엔진 (fpaCore 수식 재구현)
 
-PEAT 분석 코어(fpaCore.dll v1.19)의 디스어셈블리에서 읽은 수식("깜빡임 계산식 수학 정리.md")을
-정수 연산까지 그대로 옮긴 휘도·적색 깜빡임 엔진. 줄무늬 패턴은 PEAT에서 비활성이라 판정하지 않는다.
-이전 엔진(FPA 출력 역산)은 legacy.py에 보관.
+분석 코어(fpaCore.dll v1.19)의 디스어셈블리에서 읽은 수식("깜빡임 계산식 수학 정리.md")을
+정수 연산까지 그대로 옮긴 휘도·적색 깜빡임 엔진. 줄무늬 패턴은 원본 분석 코어에서 비활성이라 판정하지 않는다.
 
 출처:
   - WCAG 2.3.1: https://www.w3.org/WAI/WCAG21/Understanding/three-flashes-or-below-threshold.html
@@ -28,8 +27,8 @@ FAIL_TRANSITIONS = 7      # 1초 내 전환 ≥7회 (= >3 flash)
 
 EXTENDED_SECONDS = 5.0    # 5초 지속 플래시 경고
 
-RISK_FAIL = 0.5           # PEAT 위험도 합격선 (점수 0.5 이상 FAIL)
-RISK_MAX = 3.4            # PEAT 위험도 천장
+RISK_FAIL = 0.5           # 위험도 합격선 (점수 0.5 이상 FAIL)
+RISK_MAX = 3.4            # 위험도 천장
 
 _SRGB_LUT = np.arange(256, dtype=np.float32) / 255.0
 _SRGB_LUT = np.where(_SRGB_LUT <= 0.04045, _SRGB_LUT / 12.92,
@@ -81,7 +80,7 @@ class _FrameDiffTransitions:
 #  - 위험 픽셀마다 9프레임 월시 대역 에너지 E → 강도 x → 면적별 포물선 f → 점수 round(f)/10.
 #  - 패턴 판정은 원본에서 비활성(항상 0), 인터레이스(필드) 모드는 미구현.
 # 문서와 다른 점 하나: 문서는 프레임을 96×72로 축소한다고 했지만, 그렇게 하면 FPA 13개에서
-# PEAT FAIL 31구간 중 10개만 잡혔다(wuwa: PEAT 위험도 3.4인 장면의 위험 면적이 화면의 20%뿐).
+# 기준 FAIL 31구간 중 10개만 잡혔다(wuwa: 기준 위험도 3.4인 장면의 위험 면적이 화면의 20%뿐).
 # 기존 FPA 역산(10° 박스 = 288×216의 정확히 1/3 = 96×72)과 6.6절 '판정 창을 옮겨 가며'에 맞춰
 # 288폭으로 분석하고 96×72를 판정 창으로 쓴다. 문서 그대로는 FPA_ANALYSIS_W = 96.
 FPA_ANALYSIS_W = 288              # 분석 폭 (블록 한 변 b = 폭/8)
@@ -272,7 +271,7 @@ class FpaCoreEngine:
             self.sat_hist.pop(0)
 
         # 9프레임이 모이기 전에는 이력만 쌓고 분석하지 않는다. 첫 분석 프레임의 휘도 전환은
-        # 직전 휘도를 0으로 놓고 판정(원본 버퍼 초기값) — pointplay 0.6~1.2초 위험도가 PEAT와 일치.
+        # 직전 휘도를 0으로 놓고 판정(원본 버퍼 초기값) — pointplay 0.6~1.2초 위험도가 기준 결과와 일치.
         self.n += 1
         if self.n < FPA_HIST_FRAMES:
             self.lum.push(Y)
@@ -405,7 +404,7 @@ def open_video(video_path):
                     fmt = _YUV_FMTS.get(frame.format.name)
                     if fmt is not None:
                         q.put(_yuv_to_bgr(frame, *fmt))
-                    else:                 # RGB류(PEAT 녹화 avi 등)는 채널 순서만 바꿈
+                    else:                 # RGB류(화면 녹화 avi 등)는 채널 순서만 바꿈
                         q.put(frame.to_ndarray(format="bgr24"))
             q.put(None)
         except Exception as e:            # 메인 스레드로 넘겨 그대로 발생
@@ -518,8 +517,8 @@ def analyze_video(video_path, area_threshold=AREA_THRESHOLD,
         return np.where(np.array(fail, dtype=bool) | (c < FAIL_TRANSITIONS), c,
                         FAIL_TRANSITIONS - 1).astype(np.int32)
 
-    lum_window_raw = np.array(lum_count, dtype=np.int32)      # 진단 실선 = PEAT 휘도 횟수
-    red_window_raw = np.array(red_count, dtype=np.int32)      # 진단 실선 = PEAT 적색 횟수
+    lum_window_raw = np.array(lum_count, dtype=np.int32)      # 진단 실선 = 기준 휘도 횟수
+    red_window_raw = np.array(red_count, dtype=np.int32)      # 진단 실선 = 기준 적색 횟수
     lum_window = judged(lum_count, lum_fail_flags)
     red_window = judged(red_count, red_fail_flags)
     lum_risk_arr = np.array(lum_risk, dtype=np.float32)
@@ -538,7 +537,7 @@ def analyze_video(video_path, area_threshold=AREA_THRESHOLD,
     extended_series = np.where((wsum > 0.8 * M) & w, wsum / M, 0.0).astype(np.float32)
     extended_warn = bool((extended_series >= 0.8).any())
 
-    # ── 판정: PEAT처럼 FAIL/PASS 두 가지 (3차 QA) — 그래프가 검은 선(위험도 0.5) 이상이면 FAIL ──
+    # ── 판정: FAIL/PASS 두 가지 (3차 QA) — 그래프가 검은 선(위험도 0.5) 이상이면 FAIL ──
     lum_max = int(lum_window.max()) if len(lum_window) else 0
     red_max = int(red_window.max()) if len(red_window) else 0
     flash_max = max(lum_max, red_max)
@@ -578,7 +577,7 @@ def analyze_video(video_path, area_threshold=AREA_THRESHOLD,
 # ──────────────────────────────────────────────────────────────────────────
 # 출력
 # ──────────────────────────────────────────────────────────────────────────
-# ── 차트 (PEAT 결과창 실측: wuwa 화면 캡처의 픽셀 위치를 FPA 값과 프레임별로 대조) ──
+# ── 차트 (기준 결과창 실측: wuwa 화면 캡처의 픽셀 위치를 FPA 값과 프레임별로 대조) ──
 # 세로축은 위험도 단위 0~3.5 일직선 하나. 점선 = 위험도 그대로, 실선 = 전환 수 × 0.5/7
 # (전환 1회 = 같은 간격, 전환 7회 = 위험도 0.5 = FAIL 기준과 같은 높이). 밴드 경계는
 # 0.25(PASS) / 0.45(CAUTION(PASS), 검은 합격선) / 0.65(CAUTION(FAIL)), 그 위가 FAIL.
@@ -599,7 +598,7 @@ def risk_to_chart_y(risk):
 
 def print_summary(metrics):
     s = metrics["summary"]
-    print("=== PEAT (Harding/ITU-R BT.1702-3) 분석 결과 ===")
+    print("=== 깜빡임 분석 결과 (Harding/ITU-R BT.1702-3) ===")
     for key in ("fps", "effective_fps", "frames_processed"):
         print(f"  {key}: {s[key]}")
     print("  ─ 판정 ─")
@@ -611,7 +610,7 @@ def print_summary(metrics):
 
 
 def plot_unified(metrics):
-    """공식 PEAT 결과창 모양으로 그린다(GUI와 같은 규칙: 위험도 축 0~3.5, 점선 = 위험도,
+    """기준 결과창 모양으로 그린다(GUI와 같은 규칙: 위험도 축 0~3.5, 점선 = 위험도,
     실선 = 전환 수×0.5/7, 밴드 0.25/0.45/0.65, 검은 합격선 0.45)."""
     t = metrics["times"]
     verdict = metrics["summary"]["verdict"]
@@ -645,7 +644,7 @@ def plot_unified(metrics):
     ax.set_yticks([])
     ax.set_ylim(0, CHART_YMAX)
     ax.set_xlim(t[0] if len(t) else 0, t[-1] if len(t) else 1)
-    ax.set_title(f"PEAT (Harding / ITU-R BT.1702-3)   —   {verdict}")
+    ax.set_title(f"WCAG 2.3.1 Flash Analysis (Harding / ITU-R BT.1702-3)   —   {verdict}")
     legend = ax.legend(loc="upper right", fontsize=7)
     legend.get_frame().set_facecolor("#c9ccd0")
     plt.tight_layout()
@@ -653,7 +652,7 @@ def plot_unified(metrics):
 
 
 def main():
-    ap = argparse.ArgumentParser(description="광과민성 발작 분석 (PEAT fpaCore 수식 재구현)")
+    ap = argparse.ArgumentParser(description="광과민성 발작 분석 (fpaCore 수식 재구현)")
     ap.add_argument("--video", required=True, help="입력 비디오 경로")
     ap.add_argument("--area_threshold", type=float, default=AREA_THRESHOLD, help="판정 창 위험 면적 경계 (기본 0.25 = 25%%)")
     ap.add_argument("--window", type=float, default=WINDOW_SECONDS, help="슬라이딩 윈도우 초 (기본 1.0)")

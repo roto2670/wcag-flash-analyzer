@@ -1,5 +1,5 @@
 """
-worker.py — QThread 기반 PEAT 분석 워커 (얇은 래퍼).
+worker.py — QThread 기반 깜빡임 분석 워커 (얇은 래퍼).
 분석 루프는 engine.analyze_video 단일 소스이며, 여기서는 콜백으로 구동해
 시그널(progress/frame_result/finished/error)로 GUI에 전달만 한다.
 """
@@ -12,7 +12,7 @@ from engine import AREA_THRESHOLD, WINDOW_SECONDS, analyze_video
 
 
 class AnalysisWorker(QThread):
-    """프레임 단위 PEAT 분석을 수행하는 워커 스레드.
+    """프레임 단위 깜빡임 분석을 수행하는 워커 스레드.
 
     Signals:
         progress(int, int): (현재 프레임 인덱스, 전체 프레임 수)

@@ -1,6 +1,6 @@
 #!/bin/bash
 # ──────────────────────────────────────────────────────────────────
-# build.sh — Nuitka를 사용한 PEAT Analyzer exe 빌드
+# build.sh — Nuitka를 사용한 WCAG Flash Analyzer exe 빌드
 # 
 # 사용법:
 #   chmod +x build.sh
@@ -18,7 +18,7 @@
 #       --include-module=worker \
 #       --noinclude-custom-mode=yt_dlp:bytecode \
 #       --windows-console-mode=disable \
-#       --output-filename=PEAT_Analyzer.exe \
+#       --output-filename=WCAG_Flash_Analyzer.exe \
 #       gui.py
 #
 # ※ yt_dlp는 반드시 bytecode로 포함할 것 (--noinclude-custom-mode=yt_dlp:bytecode).
@@ -31,7 +31,7 @@
 
 set -e
 
-echo "=== PEAT Analyzer — Nuitka 빌드 시작 ==="
+echo "=== WCAG Flash Analyzer — Nuitka 빌드 시작 ==="
 
 # venv 활성화 확인
 if [ -z "$VIRTUAL_ENV" ]; then
@@ -67,13 +67,13 @@ if [[ "$OSTYPE" == "darwin"* ]]; then
         --include-module=worker \
         --noinclude-custom-mode=yt_dlp:bytecode \
         --macos-create-app-bundle \
-        --macos-app-name="PEAT Analyzer" \
-        --output-filename=PEAT_Analyzer \
+        --macos-app-name="WCAG Flash Analyzer" \
+        --output-filename=WCAG_Flash_Analyzer \
         gui.py
 
     echo ""
     echo "=== 빌드 완료 ==="
-    echo "결과: ./PEAT_Analyzer.app (또는 ./PEAT_Analyzer.bin)"
+    echo "결과: ./WCAG_Flash_Analyzer.app (또는 ./WCAG_Flash_Analyzer.bin)"
 
 elif [[ "$OSTYPE" == "msys" ]] || [[ "$OSTYPE" == "win32" ]] || [[ "$OSTYPE" == "cygwin" ]]; then
     # Windows
@@ -90,12 +90,12 @@ elif [[ "$OSTYPE" == "msys" ]] || [[ "$OSTYPE" == "win32" ]] || [[ "$OSTYPE" == 
         --include-module=worker \
         --noinclude-custom-mode=yt_dlp:bytecode \
         --windows-console-mode=disable \
-        --output-filename=PEAT_Analyzer.exe \
+        --output-filename=WCAG_Flash_Analyzer.exe \
         gui.py
 
     echo ""
     echo "=== 빌드 완료 ==="
-    echo "결과: ./PEAT_Analyzer.exe"
+    echo "결과: ./WCAG_Flash_Analyzer.exe"
 
 else
     # Linux
@@ -111,12 +111,12 @@ else
         --include-module=engine \
         --include-module=worker \
         --noinclude-custom-mode=yt_dlp:bytecode \
-        --output-filename=PEAT_Analyzer \
+        --output-filename=WCAG_Flash_Analyzer \
         gui.py
 
     echo ""
     echo "=== 빌드 완료 ==="
-    echo "결과: ./PEAT_Analyzer"
+    echo "결과: ./WCAG_Flash_Analyzer"
 fi
 
 echo ""
