@@ -6,6 +6,9 @@ av>=18.1                 # 영상 디코딩 — 색 변환을 직접 해서 맥�
 numpy==2.4.6
 matplotlib==3.11.1
 yt-dlp>=2026.8.19
+fastapi>=0.165             # 로컬 웹 UI(web.py)
+uvicorn>=0.55
+python-multipart>=0.0.34   # 웹 UI 영상 업로드
 
 # ── 빌드 (Nuitka exe) ──
 nuitka>=4.3.5            # 4.1.3은 Python 3.14 + PyAV(av.video.stream) 최적화 중 AssertionError로 빌드 실패

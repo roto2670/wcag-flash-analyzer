@@ -1,0 +1,98 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>WCAG Flash Analyzer</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body class="is-empty">
+  <header class="appbar">
+    <span class="brand">WCAG Flash Analyzer</span>
+    <span id="file-name" class="file-name"></span>
+    <form class="url-form compact" id="url-form-2" hidden>
+      <input type="url" id="url-input-2" placeholder="YouTube 주소" aria-label="YouTube 주소" required>
+      <button class="btn" type="submit">분석</button>
+    </form>
+    <button class="btn" id="btn-stop" hidden>분석 중지</button>
+    <label class="btn" id="btn-new" hidden>
+      다른 영상 분석
+      <input type="file" id="file-input-2" accept="video/*,.avi,.mkv,.mov,.mp4,.webm" hidden>
+    </label>
+  </header>
+
+  <!-- 처음 화면: 영상 넣기 -->
+  <main id="empty" class="empty">
+    <label class="dropzone" id="dropzone" tabindex="0">
+      <input type="file" id="file-input" accept="video/*,.avi,.mkv,.mov,.mp4,.webm" hidden>
+      <strong>영상을 여기에 끌어다 놓으세요</strong>
+      <span>누르면 파일을 고를 수 있어요. 넣는 즉시 분석을 시작해요.</span>
+      <small>WCAG 2.3.1 기준으로 휘도·적색 깜빡임을 프레임마다 검사해요. 영상은 이 PC 밖으로 나가지 않아요.</small>
+    </label>
+    <form class="url-form" id="url-form">
+      <input type="url" id="url-input" placeholder="YouTube 영상 주소를 붙여 넣어도 돼요" aria-label="YouTube 주소" required>
+      <button class="btn primary" type="submit">분석</button>
+    </form>
+  </main>
+
+  <!-- 분석 화면 -->
+  <main id="workspace" class="workspace" hidden>
+    <section class="summary" aria-live="polite">
+      <div id="verdict" class="verdict">분석 중</div>
+      <div class="summary-text">
+        <p id="summary-line">영상을 분석하고 있어요.</p>
+        <div class="progress" id="progress"><div id="progress-bar"></div></div>
+        <p id="summary-sub" class="sub"></p>
+      </div>
+    </section>
+
+    <div class="review">
+      <section class="viewer">
+        <div class="video-box">
+          <video id="video" controls preload="metadata"></video>
+          <p id="video-note" class="video-note" hidden>이 형식은 브라우저에서 재생할 수 없어요. 분석 결과와 그래프는 그대로 볼 수 있어요.</p>
+        </div>
+        <div class="strip-wrap">
+          <canvas id="strip" aria-label="위험도 타임라인. 누르면 그 시점으로 이동"></canvas>
+        </div>
+        <div class="readout">
+          <span id="readout-time">0:00.00</span>
+          <span id="readout-risk" class="risk-chip">위험도 —</span>
+          <span class="keys">Space 재생·정지 &nbsp; ← → 이전·다음 문제</span>
+        </div>
+      </section>
+
+      <aside class="issues">
+        <div class="issues-head">
+          <h2 id="issues-title">문제 구간</h2>
+          <div class="nav">
+            <button class="icon-btn" id="btn-prev" title="이전 문제 (←)" aria-label="이전 문제">‹</button>
+            <button class="icon-btn" id="btn-next" title="다음 문제 (→)" aria-label="다음 문제">›</button>
+          </div>
+        </div>
+        <label class="toggle"><input type="checkbox" id="show-warn" checked> 경고 구간도 보기</label>
+        <ol id="issue-list" class="issue-list"></ol>
+        <p id="issues-empty" class="issues-empty">분석이 끝나면 문제 구간이 여기에 나와요.</p>
+      </aside>
+    </div>
+
+    <section class="chart-card">
+      <div class="chart-head">
+        <h2>위험도 그래프</h2>
+        <div class="legend" id="legend">
+          <button data-series="lr" class="on"><i class="sw lum dot"></i>휘도 위험도</button>
+          <button data-series="rr" class="on"><i class="sw red dot"></i>적색 위험도</button>
+          <button data-series="lc" class="on"><i class="sw lum"></i>휘도 전환 수</button>
+          <button data-series="rc" class="on"><i class="sw red"></i>적색 전환 수</button>
+          <button data-series="ext" class="on"><i class="sw ext"></i>지속 깜빡임</button>
+        </div>
+      </div>
+      <div class="chart-wrap"><canvas id="chart"></canvas></div>
+      <p id="details" class="details"></p>
+    </section>
+  </main>
+
+  <div id="drop-overlay" class="drop-overlay" hidden><span>놓으면 이 영상을 분석해요</span></div>
+  <script src="app.js"></script>
+</body>
+</html>

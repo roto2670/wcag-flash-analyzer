@@ -1,0 +1,300 @@
+"""
+web.py — 깜빡임 분석 로컬 웹 UI 서버 (FastAPI).
+
+`python web.py`로 실행하면 http://127.0.0.1:8765 가 브라우저에서 열린다. 내 PC에서만 접속된다.
+분석은 engine.analyze_video 그대로이고, 여기서는 영상 받기(업로드 또는 YouTube 다운로드) · 분석 스레드 실행 ·
+진행 상황을 0.1초마다 브라우저로 흘려보내기(SSE)만 한다. 화면은 web/ 폴더.
+"""
+
+import argparse
+import asyncio
+import contextlib
+import glob
+import json
+import os
+import shutil
+import socket
+import tempfile
+import threading
+import uuid
+import webbrowser
+
+import numpy as np
+import uvicorn
+from fastapi import Body, FastAPI, File, HTTPException, UploadFile
+from fastapi.responses import FileResponse, StreamingResponse
+from fastapi.staticfiles import StaticFiles
+
+from engine import (CHART_BANDS, CHART_PASS_LINE, CHART_YMAX, FAIL_TRANSITIONS, RISK_FAIL, RISK_MAX,
+                    analyze_video)
+
+WEB_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "web")
+# GUI(gui.py DownloadWorker)와 같은 형식: 720p 이하 영상만, H.264 우선 — 브라우저에서도 그대로 재생된다
+YT_FORMAT = "bv[height<=720][vcodec^=avc]/bv[height<=720]/bv[height<=1080][vcodec^=avc]/bv/b"
+
+
+def _runs(times, mask):
+    """mask가 True인 연속 구간의 (시작 인덱스, 끝 인덱스) 리스트."""
+    d = np.diff(np.concatenate([[0], np.asarray(mask, np.int8), [0]]))
+    return list(zip(np.flatnonzero(d == 1), np.flatnonzero(d == -1) - 1))
+
+
+def _segments(m):
+    """FAIL·경고 구간 — GUI(gui.py _get_risk_segments)와 같은 규칙.
+    FAIL = 판정 전환 수 ≥7, 경고 = 위험도 0.1~0.4(FAIL 아님). 구간마다 위험도 최고 프레임 시간(peak)과
+    그 프레임에서 더 높은 쪽(channel: lum 휘도 / red 적색)."""
+    t = m["times"]
+    risk = np.maximum(m["lum_risk"], m["red_risk"])
+    fail = np.maximum(m["lum_window"], m["red_window"]) >= FAIL_TRANSITIONS
+    warn = (risk > 0) & ~fail
+    segs = []
+    for kind, mask in (("FAIL", fail), ("WARN", warn)):
+        for a, b in _runs(t, mask):
+            peak = a + int(np.argmax(risk[a:b + 1]))
+            channel = "red" if m["red_risk"][peak] > m["lum_risk"][peak] else "lum"
+            segs.append({"kind": kind, "start": round(float(t[a]), 3), "end": round(float(t[b]), 3),
+                         "peak": round(float(t[peak]), 3), "risk": round(float(risk[peak]), 1), "channel": channel})
+    return segs
+
+
+def _r(a, nd=3):
+    return [round(float(v), nd) for v in a]
+
+
+class Job:
+    """영상 하나의 분석. 별도 스레드에서 (URL이면 먼저 다운로드하고) analyze_video를 돌리고 결과를 쌓아 둔다.
+    업로드 파일은 브라우저가 원본을 직접 재생하므로 분석 후 지운다. YouTube 영상은 재생용으로 남겨 두고
+    다음 작업이 시작되거나 서버가 꺼질 때 지운다."""
+
+    def __init__(self, path=None, name="", url=None):
+        self.path, self.name, self.url = path, name, url
+        self.dl_dir = None
+        self.stage = "download" if url else "analyze"
+        self.dl_pct = 0.0
+        self.rows = []            # [시간, 휘도 위험도, 적색 위험도, 휘도 전환 수, 적색 전환 수]
+        self.total = 0
+        self.stop = False
+        self.done = False
+        self.result = None
+        self.error = None
+        self.lock = threading.Lock()
+
+    def start(self):
+        threading.Thread(target=self._run, daemon=True).start()
+
+    def _download(self):
+        import yt_dlp                  # 웹 UI에서 YouTube를 쓸 때만 불러온다
+
+        self.dl_dir = tempfile.mkdtemp(prefix="wcag_flash_yt_")
+
+        def hook(d):
+            if self.stop:
+                raise yt_dlp.utils.DownloadCancelled("중지")
+            if d["status"] == "downloading":
+                total = d.get("total_bytes") or d.get("total_bytes_estimate") or 0
+                if total:
+                    self.dl_pct = 100.0 * d.get("downloaded_bytes", 0) / total
+
+        opts = {"format": YT_FORMAT, "noplaylist": True, "quiet": True, "no_warnings": True, "noprogress": True,
+                "outtmpl": os.path.join(self.dl_dir, "video.%(ext)s"), "progress_hooks": [hook]}
+        with yt_dlp.YoutubeDL(opts) as ydl:
+            info = ydl.extract_info(self.url, download=True)
+            self.name = info.get("title") or self.url
+        files = [os.path.join(self.dl_dir, f) for f in os.listdir(self.dl_dir)]
+        if not files:
+            raise RuntimeError("내려받은 파일을 찾을 수 없습니다")
+        self.path = max(files, key=os.path.getsize)
+
+    def _on_frame(self, d):
+        row = [round(d["time"], 3), round(d["lum_risk"], 1), round(d["red_risk"], 1),
+               int(d["lum_window_raw_count"]), int(d["red_window_raw_count"])]
+        with self.lock:
+            self.rows.append(row)
+            self.total = d["total"]
+
+    def _run(self):
+        try:
+            if self.url:
+                self._download()
+                if self.stop:
+                    return
+                self.stage = "analyze"
+            m = analyze_video(self.path, on_frame=self._on_frame, should_stop=lambda: self.stop)
+            if m is not None:
+                s = m["summary"]
+                self.result = {
+                    "verdict": s["verdict"],
+                    "fps": round(float(s["fps"]), 3),
+                    "frames": int(s["frames_processed"]),
+                    "flash_max": int(s["flash_max_per_window"]),
+                    "fail_transitions": FAIL_TRANSITIONS,
+                    "luminance_fail": bool(s["luminance_fail"]),
+                    "red_fail": bool(s["red_fail"]),
+                    "extended_warn": bool(s["extended_flash_warn"]),
+                    "series": {"t": _r(m["times"]), "lr": _r(m["lum_risk"], 1), "rr": _r(m["red_risk"], 1),
+                               "lc": [int(v) for v in m["lum_window_raw"]], "rc": [int(v) for v in m["red_window_raw"]],
+                               "ext": _r(m["extended_series"])},
+                    "segments": _segments(m),
+                }
+        except Exception as e:            # 영상을 못 여는 경우, 다운로드 실패 등 — 브라우저에 그대로 알린다
+            if not self.stop:
+                self.error = str(e)
+        finally:
+            self.done = True
+            if not self.url and self.path:
+                try:
+                    os.remove(self.path)
+                except OSError:
+                    pass
+
+    def cleanup(self):
+        if self.dl_dir:
+            shutil.rmtree(self.dl_dir, ignore_errors=True)
+
+
+def _new_job(job):
+    """새 작업을 등록하고, 끝난 이전 작업(내려받은 YouTube 파일 포함)은 정리한다 — 한 사람이 쓰는 로컬 도구."""
+    for jid, old in list(JOBS.items()):
+        if old.done:
+            old.cleanup()
+            JOBS.pop(jid, None)
+    job_id = uuid.uuid4().hex
+    JOBS[job_id] = job
+    job.start()
+    return job_id
+
+
+@contextlib.asynccontextmanager
+async def _lifespan(app):
+    # 켤 때: 지난번에 정리되지 못한 YouTube 다운로드 폴더 삭제 / 끌 때: 지금 남은 작업 정리.
+    # (uvicorn은 종료 신호를 다시 일으켜 프로세스를 끝내서 atexit가 돌지 않는다)
+    for d in glob.glob(os.path.join(tempfile.gettempdir(), "wcag_flash_yt_*")):
+        shutil.rmtree(d, ignore_errors=True)
+    yield
+    for job in JOBS.values():
+        job.stop = True
+        job.cleanup()
+
+
+JOBS = {}
+app = FastAPI(title="WCAG Flash Analyzer", lifespan=_lifespan)
+
+
+@app.get("/api/config")
+def chart_config():
+    """그래프 그리는 규칙 — GUI와 같은 engine.py 값을 화면에 넘긴다."""
+    return {"ymax": CHART_YMAX, "bands": list(CHART_BANDS), "pass_line": CHART_PASS_LINE,
+            "risk_fail": RISK_FAIL, "risk_max": RISK_MAX, "fail_transitions": FAIL_TRANSITIONS}
+
+
+@app.post("/api/analyze")
+def start_analysis(file: UploadFile = File(...)):
+    """업로드한 영상을 임시 파일로 저장하고 분석을 시작한다 → 작업 id."""
+    suffix = os.path.splitext(file.filename or "")[1]
+    fd, path = tempfile.mkstemp(prefix="wcag_flash_", suffix=suffix)
+    with os.fdopen(fd, "wb") as out:
+        shutil.copyfileobj(file.file, out, 1 << 20)
+    return {"id": _new_job(Job(path, file.filename)), "name": file.filename}
+
+
+@app.post("/api/analyze-url")
+def start_url_analysis(url: str = Body(..., embed=True)):
+    """YouTube 주소 → 내려받아 분석한다 → 작업 id."""
+    url = url.strip()
+    if "youtube.com/" not in url and "youtu.be/" not in url:
+        raise HTTPException(400, "YouTube 영상 주소를 넣어 주세요 (youtube.com 또는 youtu.be).")
+    return {"id": _new_job(Job(url=url)), "name": url}
+
+
+@app.get("/api/jobs/{job_id}/video")
+def job_video(job_id: str):
+    """내려받은 YouTube 영상 — 브라우저 재생용 (탐색을 위해 Range 요청 지원)."""
+    job = JOBS.get(job_id)
+    if job is None or not job.url or job.stage != "analyze" or not job.path or not os.path.exists(job.path):
+        raise HTTPException(404, "재생할 영상이 없습니다")
+    return FileResponse(job.path)
+
+
+@app.post("/api/jobs/{job_id}/stop")
+def stop_analysis(job_id: str):
+    job = JOBS.get(job_id)
+    if job is None:
+        raise HTTPException(404, "작업이 없습니다")
+    job.stop = True
+    return {"ok": True}
+
+
+@app.get("/api/jobs/{job_id}/events")
+async def job_events(job_id: str):
+    """진행 상황 스트림(SSE): (YouTube면 download 진행률 → video 재생 준비) → frames(0.1초 묶음) …
+    끝에 done / stopped / failed 하나.
+    ('error'는 EventSource의 연결 오류 이벤트 이름과 겹쳐서 'failed'로 보낸다.)"""
+    job = JOBS.get(job_id)
+    if job is None:
+        raise HTTPException(404, "작업이 없습니다")
+
+    def ev(name, data):
+        return f"event: {name}\ndata: {json.dumps(data, ensure_ascii=False)}\n\n"
+
+    async def stream():
+        sent, last_pct, ready_sent = 0, -1, False
+        try:
+            while True:
+                with job.lock:
+                    rows, total, finished = job.rows[sent:], job.total, job.done
+                if job.stage == "download" and int(job.dl_pct) != last_pct:
+                    last_pct = int(job.dl_pct)
+                    yield ev("download", {"pct": last_pct})
+                if job.url and job.stage == "analyze" and not ready_sent:
+                    ready_sent = True
+                    yield ev("video", {"name": job.name, "src": f"/api/jobs/{job_id}/video"})
+                if rows:
+                    sent += len(rows)
+                    yield ev("frames", {"total": total, "rows": rows})
+                if finished and sent >= len(job.rows):
+                    if job.result is not None:
+                        yield ev("done", job.result)
+                    elif job.error is not None:
+                        yield ev("failed", {"message": job.error})
+                    else:
+                        yield ev("stopped", {})
+                    break
+                await asyncio.sleep(0.1)
+        finally:
+            if not job.done:              # 브라우저가 연결을 끊으면(창 닫기·새로고침) 분석도 멈춘다
+                job.stop = True
+
+    return StreamingResponse(stream(), media_type="text/event-stream", headers={"Cache-Control": "no-cache"})
+
+
+app.mount("/", StaticFiles(directory=WEB_DIR, html=True), name="web")
+
+
+def _free_port(port):
+    """port가 비어 있으면 그대로, 쓰는 중이면 OS가 골라 주는 빈 포트."""
+    with socket.socket() as s:
+        try:
+            s.bind(("127.0.0.1", port))
+            return port
+        except OSError:
+            s.bind(("127.0.0.1", 0))
+            return s.getsockname()[1]
+
+
+def main():
+    ap = argparse.ArgumentParser(description="깜빡임 분석 로컬 웹 UI")
+    ap.add_argument("--port", type=int, default=8765, help="포트 (기본 8765)")
+    ap.add_argument("--no_browser", action="store_true", help="브라우저를 자동으로 열지 않음")
+    args = ap.parse_args()
+    port = _free_port(args.port)
+    if port != args.port:
+        print(f"포트 {args.port}은(는) 다른 프로그램이 쓰고 있어 {port}을(를) 씁니다.", flush=True)
+    url = f"http://127.0.0.1:{port}"
+    print(f"웹 UI: {url}  (종료: Ctrl+C)", flush=True)
+    if not args.no_browser:
+        threading.Timer(1.0, webbrowser.open, args=(url,)).start()
+    uvicorn.run(app, host="127.0.0.1", port=port, log_level="warning")
+
+
+if __name__ == "__main__":
+    main()
