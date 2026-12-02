@@ -266,8 +266,8 @@ class MainWindow(QMainWindow):
         self.spin_downsample.setToolTip("N번째 프레임만 처리 (속도↑, 정밀도↓)")
         opt_row.addWidget(self.spin_downsample)
 
-        # 'Show warnings'처럼 경고 수준(위험도 0.1~0.4) 표시를 끌 수 있게 (2차 QA 기능 외 #7)
-        self.chk_warnings = QCheckBox("경고(CAUTION) 표시")
+        # 경고 수준(위험도 0.1~0.4) 표시를 끌 수 있게 (2차 QA 기능 외 #7)
+        self.chk_warnings = QCheckBox("경고 구간 표시")
         self.chk_warnings.setChecked(True)
         self.chk_warnings.setToolTip("끄면 FAIL 구간만 목록에 나오고, 그래프 점선의 경고 수준(0.5 미만)을 숨깁니다")
         self.chk_warnings.toggled.connect(self._on_warnings_toggled)
@@ -317,10 +317,10 @@ class MainWindow(QMainWindow):
         self.plot_widget.getViewBox().enableAutoRange(axis='xy', enable=False)
         self.plot_widget.setXRange(0, 1)
 
-        # 밴드 — 기준 결과창 실측(engine.CHART_BANDS): PASS·FAIL은 밝게, CAUTION 두 칸은 어둡게
+        # 밴드 (engine.CHART_BANDS): PASS·FAIL은 밝게, 주의·경계 두 칸은 어둡게
         lo = 0.0
         for hi, color, label in zip(CHART_BANDS, ["#c9ccd0", "#b3b7bb", "#b3b7bb"],
-                                    ["PASS", "CAUTION (PASS)", "CAUTION (FAIL)"]):
+                                    ["PASS", "주의", "경계"]):
             region = pg.LinearRegionItem(values=[lo, hi], orientation="horizontal",
                                          brush=pg.mkBrush(color), movable=False)
             region.setZValue(-10)
@@ -350,15 +350,15 @@ class MainWindow(QMainWindow):
         plot_item.layout.addItem(legend, 0, 1, alignment=Qt.AlignLeft)
 
         self.curve_lum_act = self.plot_widget.plot(
-            pen=pg.mkPen(color="white", width=3, style=Qt.DotLine), name="Luminance flash")
+            pen=pg.mkPen(color="white", width=3, style=Qt.DotLine), name="휘도 위험도")
         self.curve_red_act = self.plot_widget.plot(
-            pen=pg.mkPen(color="#FF5252", width=3, style=Qt.DotLine), name="Red flash")
+            pen=pg.mkPen(color="#FF5252", width=3, style=Qt.DotLine), name="적색 위험도")
         self.curve_lum_diag = self.plot_widget.plot(
-            pen=pg.mkPen(color="white", width=1), name="Lum flash diag")
+            pen=pg.mkPen(color="white", width=1), name="휘도 전환 수")
         self.curve_red_diag = self.plot_widget.plot(
-            pen=pg.mkPen(color="darkred", width=1), name="Red flash diag")
+            pen=pg.mkPen(color="darkred", width=1), name="적색 전환 수")
         self.curve_extended = self.plot_widget.plot(
-            pen=pg.mkPen(color="#89b4fa", width=2), name="Extended Flash")
+            pen=pg.mkPen(color="#89b4fa", width=2), name="지속 깜빡임")
 
         # 줌 리셋: pyqtgraph의 'A' 버튼은 마우스를 올려야 보이고 뜻이 안 전해져서 숨기고,
         # 항상 보이는 [전체 보기] 버튼을 그래프 위에 둔다 (2차 QA 기능 외 #10)
@@ -635,7 +635,7 @@ class MainWindow(QMainWindow):
         self.progress_bar.setValue(current)
 
     def _draw_band_curves(self, t, lum_act, red_act, lum_raw, red_raw, lum_risk=None, red_risk=None):
-        """곡선 갱신 — engine.py plot_unified와 같은 규칙(기준 결과창 실측).
+        """곡선 갱신 — engine.py plot_unified와 같은 규칙.
         점선 = 위험도 그대로, 실선 = 전환 수 × 0.5/7. 세로축은 위험도 0~3.5."""
         zero = np.zeros(len(t), dtype=np.float32)
         lum_risk = zero if lum_risk is None else np.asarray(lum_risk, dtype=np.float32)
@@ -708,7 +708,7 @@ class MainWindow(QMainWindow):
                                               None if lum_risk is None else np.asarray(lum_risk),
                                               None if red_risk is None else np.asarray(red_risk))
 
-            # Extended Flash (파란선) — ≥0.8일 때만 표시
+            # 지속 깜빡임 (파란선) — ≥0.8일 때만 표시
             self.curve_extended.setData(t, np.where(ext >= 0.8, ext * CHART_BANDS[0], 0.0))
 
             # 분석 완료 후 줌/슬라이드 활성화
@@ -731,7 +731,7 @@ class MainWindow(QMainWindow):
             f"1초내 최대 전환: {summary['flash_max_per_window']} (FAIL≥{FAIL_TRANSITIONS})\n"
             f"휘도 FAIL: {summary['luminance_fail']} | "
             f"적색 FAIL: {summary['red_fail']} | "
-            f"확장 플래시 경고: {summary['extended_flash_warn']}"
+            f"지속 깜빡임 경고: {summary['extended_flash_warn']}"
         )
         self.lbl_details.setText(details)
         self.lbl_status.setText("분석 완료")
@@ -850,8 +850,8 @@ class MainWindow(QMainWindow):
         with PdfPages(path) as pdf:
             fig, ax = plt.subplots(figsize=(12, 6))
             ax.set_facecolor("#cfd2d6")
-            ax.plot(t, lum_counts, color="white", linewidth=1.5, label="Luminance flash")
-            ax.plot(t, red_counts, color="red", linewidth=1.5, label="Red flash")
+            ax.plot(t, lum_counts, color="white", linewidth=1.5, label="Luminance transitions")
+            ax.plot(t, red_counts, color="red", linewidth=1.5, label="Red transitions")
             ax.axhline(y=FAIL_TRANSITIONS, color="black", linestyle="--", label=f"FAIL ({FAIL_TRANSITIONS})")
             ax.set_xlabel("Time (m:ss)")
             ax.xaxis.set_major_formatter(FuncFormatter(lambda v, _: fmt_mmss(v)))
@@ -882,7 +882,7 @@ class MainWindow(QMainWindow):
     # ──────────────────────────────────────────────────────────────────
     def _peak_time(self, start, end):
         """구간 안에서 휘도·적색 위험도가 가장 높은 프레임의 시간 (동률이면 앞쪽).
-        'jump to next defect'처럼 대표 프레임을 보여주기 위함 (2차 QA 결과 #1)."""
+        구간으로 이동할 때 대표 프레임을 보여주기 위함 (2차 QA 결과 #1)."""
         t = np.asarray(self.times)
         risk = np.maximum(np.asarray(self.lum_risk, dtype=np.float32), np.asarray(self.red_risk, dtype=np.float32))
         inside = np.flatnonzero((t >= start) & (t <= end))
@@ -931,7 +931,7 @@ class MainWindow(QMainWindow):
 
     def _get_risk_segments(self, times, lum_counts, red_counts, lum_risk, red_risk, warnings=True):
         """[(시작, 끝, 'FAIL'|'WARN')]. FAIL = 판정 전환 수 ≥7, 경고 = 위험도 0.1~0.4(FAIL 아님).
-        warnings=False면 FAIL만 (Show warnings 끔)."""
+        warnings=False면 FAIL만 (경고 구간 표시 끔)."""
         fail = np.maximum(lum_counts, red_counts) >= FAIL_TRANSITIONS
         segs = [(s, e, "FAIL") for s, e in self._runs(times, fail)]
         if warnings:
@@ -945,7 +945,7 @@ class MainWindow(QMainWindow):
         if not segments:
             return "위험 구간 없음"
         lines = []
-        for kind, title, color in (("FAIL", "🚨 FAIL 구간", "#f7768e"), ("WARN", "⚠️ 경고(CAUTION) 구간", "#e0af68")):
+        for kind, title, color in (("FAIL", "🚨 FAIL 구간", "#f7768e"), ("WARN", "⚠️ 경고 구간", "#e0af68")):
             items = [(i, s, e) for i, (s, e, k) in enumerate(segments) if k == kind]
             if not items:
                 continue
@@ -1065,7 +1065,7 @@ class MainWindow(QMainWindow):
 
     @staticmethod
     def _violation_masks(frame, prev_frame):
-        """직전 프레임 대비 위반 픽셀 마스크 (휘도·적색 플래시, fpaCore 문턱).
+        """직전 프레임 대비 위반 픽셀 마스크 (휘도·적색 플래시 문턱).
         분석은 9프레임 변동폭 기준이지만, 시각화는 프레임간 변화로도 위반 위치를 충분히 보여준다."""
         return flash_mask(frame, prev_frame), red_mask(frame, prev_frame)
 

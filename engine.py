@@ -1,8 +1,8 @@
 """
-engine.py — 광과민성 발작 분석 엔진 (fpaCore 수식 재구현)
+engine.py — 광과민성 발작(깜빡임) 분석 엔진
 
-분석 코어(fpaCore.dll v1.19)의 디스어셈블리에서 읽은 수식("깜빡임 계산식 수학 정리.md")을
-정수 연산까지 그대로 옮긴 휘도·적색 깜빡임 엔진. 줄무늬 패턴은 원본 분석 코어에서 비활성이라 판정하지 않는다.
+"깜빡임 계산식 수학 정리.md"의 수식을 정수 연산 그대로 구현한 휘도·적색 깜빡임 엔진.
+WCAG 2.3.1은 깜빡임만 다루므로 줄무늬 패턴은 판정하지 않는다.
 
 출처:
   - WCAG 2.3.1: https://www.w3.org/WAI/WCAG21/Understanding/three-flashes-or-below-threshold.html
@@ -19,7 +19,7 @@ import numpy as np
 import matplotlib.pyplot as plt
 
 # ──────────────────────────────────────────────────────────────────────────
-# 표준 상수 (ITU-R BT.1702-3 / WCAG 2.3.1 / Harding)
+# 표준 상수 (ITU-R BT.1702-3 / WCAG 2.3.1)
 # ──────────────────────────────────────────────────────────────────────────
 AREA_THRESHOLD = 0.25     # 플래시 면적: 10° 박스(화면 1/3×1/3)의 25% '초과'
 WINDOW_SECONDS = 1.0      # 전환 수를 세는 창
@@ -72,35 +72,34 @@ class _FrameDiffTransitions:
 
 
 # ──────────────────────────────────────────────────────────────────────────
-# fpaCore 역어셈블 엔진 ("깜빡임 계산식 수학 정리.md", 2026-10-27 @wade)
+# 깜빡임 엔진 ("깜빡임 계산식 수학 정리.md", 2026-10-27 @wade)
 # ──────────────────────────────────────────────────────────────────────────
-# fpaCore.dll v1.19 디스어셈블리에서 읽은 식을 정수 연산까지 그대로 옮긴 것. 절 번호는 문서 기준.
+# 문서의 식을 정수 연산까지 그대로 옮긴 것. 절 번호는 문서 기준.
 #  - 축소(선형 휘도 면적 평균 → 8비트 재양자화), 휘도 = 채널별 정수 cd의 Rec.709 고정소수점 합.
 #  - 블록(폭/8) 히스토그램 플래그 + ±6 cd 방향 교대 전환, 1초 창 전환 >6 & 9프레임 최소 <160 = 위험 픽셀.
 #  - 위험 픽셀마다 9프레임 월시 대역 에너지 E → 강도 x → 면적별 포물선 f → 점수 round(f)/10.
-#  - 패턴 판정은 원본에서 비활성(항상 0), 인터레이스(필드) 모드는 미구현.
-# 문서와 다른 점 하나: 문서는 프레임을 96×72로 축소한다고 했지만, 그렇게 하면 FPA 13개에서
-# 기준 FAIL 31구간 중 10개만 잡혔다(wuwa: 기준 위험도 3.4인 장면의 위험 면적이 화면의 20%뿐).
-# 기존 FPA 역산(10° 박스 = 288×216의 정확히 1/3 = 96×72)과 6.6절 '판정 창을 옮겨 가며'에 맞춰
-# 288폭으로 분석하고 96×72를 판정 창으로 쓴다. 문서 그대로는 FPA_ANALYSIS_W = 96.
-FPA_ANALYSIS_W = 288              # 분석 폭 (블록 한 변 b = 폭/8)
-FPA_WIN_W, FPA_WIN_H = 96, 72     # 판정 창 W
-FPA_HIST_LUM = 0.36               # 블록 플래그 기준 × b²
-FPA_HIST_RED = 0.44
-FPA_TRANS_CD = 6                  # 전환 문턱 (cd/m², 고정)
-FPA_COUNT_GT = 6                  # 위험 픽셀: 1초 전환 > 6 (설정값)
-FPA_DARK_CD = 160                 # 위험 픽셀: 최근 9프레임 최소 휘도 < 160
-FPA_HIST_FRAMES = 9
-FPA_SWING_CD = 20                 # 9프레임 변동폭 문턱 (설정값)
-FPA_AREA_PCT = 25.0               # 면적 곡선 경계 (설정값)
-FPA_RED_SAT_PCT = 80              # 포화 적색 비율 (설정 +0x20)
-# 강도 x의 ROI 넓이: 문서는 |ROI|(판정 창 96×72)지만 FPA의 u16@4 = 10·x 대조로 192×144(창 넓이 ×4)임을
-# 확인(wuwa 5.53초 w2=172 ↔ 창 넓이로 나눈 x 68.9). 창 넓이로 나누면 작은 면적 곡선이 상한 0.4에 붙었다.
-FPA_X_ROI = 192 * 144
-FPA_X_LUM = 1.5 * 64 / 9 * 25344 / 1e6 / FPA_X_ROI
-FPA_X_RED = 64 / 9 * 25344 / 1e6 / FPA_X_ROI
-_FPA_TAPS = np.array([2, 3, 4, 5, 6, 7, 6, 5], np.int64)
-_FPA_WALSH = np.array([          # W1..W11 (6.3절 표), 행 = 계수, 열 = a1..a8
+#  - 줄무늬 패턴과 인터레이스(필드) 모드는 다루지 않는다.
+# 문서와 다른 점 하나: 문서는 프레임을 96×72로 축소한다고 했지만, 그렇게 하면 위험 영역이 화면의
+# 일부인 장면(검증 영상의 위험도 3.4 장면도 면적 20%)을 대부분 놓쳤다. 10° 시야 박스(4:3 화면 가로·세로의
+# 1/3 = 96×72)와 6.6절 '판정 창을 옮겨 가며'에 맞춰 288폭으로 분석하고 96×72 판정 창을 슬라이딩한다.
+FL_ANALYSIS_W = 288               # 분석 폭 (블록 한 변 b = 폭/8)
+FL_WIN_W, FL_WIN_H = 96, 72       # 판정 창 W
+FL_HIST_LUM = 0.36                # 블록 플래그 기준 × b²
+FL_HIST_RED = 0.44
+FL_TRANS_CD = 6                   # 전환 문턱 (cd/m², 고정)
+FL_COUNT_GT = 6                   # 위험 픽셀: 1초 전환 > 6 (설정값)
+FL_DARK_CD = 160                  # 위험 픽셀: 최근 9프레임 최소 휘도 < 160
+FL_HIST_FRAMES = 9
+FL_SWING_CD = 20                  # 9프레임 변동폭 문턱 (설정값)
+FL_AREA_PCT = 25.0                # 면적 곡선 경계 (설정값)
+FL_RED_SAT_PCT = 80               # 포화 적색 비율 (설정값)
+# 강도 x의 ROI 넓이: 문서는 |ROI|(판정 창 96×72)지만 192×144(창 넓이 ×4)로 나눈다. 창 넓이로 나누면
+# 강도가 4배로 커져 면적이 작은 깜빡임의 위험도가 상한 0.4에 붙어 버렸다.
+FL_X_ROI = 192 * 144
+FL_X_LUM = 1.5 * 64 / 9 * 25344 / 1e6 / FL_X_ROI
+FL_X_RED = 64 / 9 * 25344 / 1e6 / FL_X_ROI
+_FL_TAPS = np.array([2, 3, 4, 5, 6, 7, 6, 5], np.int64)
+_FL_WALSH = np.array([          # W1..W11 (6.3절 표), 행 = 계수, 열 = a1..a8
     [+1, +1, +1, +1, -1, -1, -1, -1],
     [+1, +1, -1, -1, -1, -1, +1, +1],
     [+1, +1, -1, -1, +1, +1, -1, -1],
@@ -113,10 +112,10 @@ _FPA_WALSH = np.array([          # W1..W11 (6.3절 표), 행 = 계수, 열 = a1.
     [-1, -1, +1, -1, +1, +1, -1, +1],
     [-1, +1, -1, -1, +1, -1, +1, +1],
 ], np.int64)
-_FPA_CD = np.rint(_SRGB_LUT.astype(np.float64) * 200.0).astype(np.int64)    # L(p), 짝수 반올림
-_FPA_CD_F32 = _FPA_CD.astype(np.float32).reshape(256, 1)   # cv2.LUT용
+_FL_CD = np.rint(_SRGB_LUT.astype(np.float64) * 200.0).astype(np.int64)    # L(p), 짝수 반올림
+_FL_CD_F32 = _FL_CD.astype(np.float32).reshape(256, 1)   # cv2.LUT용
 _v = np.arange(201, dtype=np.float64) / 200.0
-_FPA_INV = np.rint(255.0 * np.where(_v <= 0.0031308, 12.92 * _v,
+_FL_INV = np.rint(255.0 * np.where(_v <= 0.0031308, 12.92 * _v,
                                     1.055 * np.power(_v, 1 / 2.4) - 0.055)).astype(np.int64)   # L⁻¹(cd)
 del _v
 
@@ -126,16 +125,16 @@ def _trunc_div(a, b):
     return np.trunc(a / b).astype(np.int64)
 
 
-def fpa_channels_cd(frame_bgr, width=FPA_ANALYSIS_W):
+def channels_cd(frame_bgr, width=FL_ANALYSIS_W):
     """BGR 프레임 → 분석 폭의 채널별 정수 cd (L(R), L(G), L(B)). 1절의 이중 양자화 축소."""
     H, W = frame_bgr.shape[:2]
     size = (width, max(3, int(round(H * width / W))))
-    avg = cv2.resize(cv2.LUT(frame_bgr, _FPA_CD_F32), size, interpolation=cv2.INTER_AREA)   # 세 채널 한 번에
-    L = _FPA_CD[_FPA_INV[np.clip(np.rint(avg), 0, 200).astype(np.int64)]]
+    avg = cv2.resize(cv2.LUT(frame_bgr, _FL_CD_F32), size, interpolation=cv2.INTER_AREA)   # 세 채널 한 번에
+    L = _FL_CD[_FL_INV[np.clip(np.rint(avg), 0, 200).astype(np.int64)]]
     return L[..., 2], L[..., 1], L[..., 0]
 
 
-def _fpa_block_flag(V, Vp, thr_frac):
+def _block_flag(V, Vp, thr_frac):
     """3절: 블록별 10 cd 간격 61칸 히스토그램 L1 차 > round(thr_frac·b²)인 블록의 픽셀 마스크."""
     H, W = V.shape
     b = W // 8
@@ -153,7 +152,7 @@ def _fpa_block_flag(V, Vp, thr_frac):
     return flag
 
 
-def _fpa_energy(hist9, mask):
+def _band_energy(hist9, mask):
     """6.1~6.5절: 9프레임 이력(9, H, W; 오래된 것부터)으로 픽셀 에너지 E. mask 밖은 0."""
     h = hist9[:, mask].astype(np.int64)                  # (9, n)
     E = np.zeros(mask.shape, np.int64)
@@ -161,9 +160,9 @@ def _fpa_energy(hist9, mask):
         return E
     m = h.sum(0) // 9
     d = h - m
-    ok = (d.max(0) - d.min(0)) >= FPA_SWING_CD
-    a = _trunc_div(_FPA_TAPS[:, None] * d[1:] + 4, 8)  # (8, n) — h1 버림
-    Wc = _FPA_WALSH @ a                                  # (11, n)
+    ok = (d.max(0) - d.min(0)) >= FL_SWING_CD
+    a = _trunc_div(_FL_TAPS[:, None] * d[1:] + 4, 8)  # (8, n) — h1 버림
+    Wc = _FL_WALSH @ a                                  # (11, n)
     A = np.abs(Wc)
     B = np.stack([
         _trunc_div(A[0] + A[1] + A[7] + A[8] + 4, 8),
@@ -177,7 +176,7 @@ def _fpa_energy(hist9, mask):
     return E
 
 
-def fpa_risk_curve(x, a_pct, area_pct=FPA_AREA_PCT):
+def risk_curve(x, a_pct, area_pct=FL_AREA_PCT):
     """7절: 면적별 위험도 f (음수는 0). area_pct~2·area_pct 구간은 보간. 배열 입력 가능."""
     xs, xl = np.minimum(x, 8.3), np.minimum(x, 23.0)
     fS = ((23 - xs) * xs - 60) / 14
@@ -192,10 +191,10 @@ def _window_sums(M, kh, kw):
     return I[kh:, kw:] - I[:-kh, kw:] - I[kh:, :-kw] + I[:-kh, :-kw]
 
 
-class _FpaChannel:
+class _FlashChannel:
     """휘도 또는 적색 한 채널. update(전환 신호, 직전 신호, 블록 플래그, 9프레임용 신호, 에너지 조건)."""
 
-    def __init__(self, window_frames, x_coef, area_pct=FPA_AREA_PCT):
+    def __init__(self, window_frames, x_coef, area_pct=FL_AREA_PCT):
         self.wf, self.x_coef, self.area_pct = window_frames, x_coef, area_pct
         self.tr = None
         self.hist9 = []
@@ -203,26 +202,26 @@ class _FpaChannel:
     def push(self, H9):
         """9프레임 이력에만 추가 (전환 판정 없이)."""
         self.hist9.append(H9)
-        if len(self.hist9) > FPA_HIST_FRAMES:
+        if len(self.hist9) > FL_HIST_FRAMES:
             self.hist9.pop(0)
 
     def update(self, V, P, flag, H9, sig9_ok=None):
         if self.tr is None:
-            self.tr = _FrameDiffTransitions(V.shape, FPA_TRANS_CD, self.wf)
+            self.tr = _FrameDiffTransitions(V.shape, FL_TRANS_CD, self.wf)
         self.tr.step(V, P, flag)
         self.push(H9)
         hist9 = np.stack(self.hist9)
         C = self.tr.counts()
 
-        kh, kw = min(FPA_WIN_H, V.shape[0]), min(FPA_WIN_W, V.shape[1])
+        kh, kw = min(FL_WIN_H, V.shape[0]), min(FL_WIN_W, V.shape[1])
         roi = kh * kw
-        D = (C > FPA_COUNT_GT) & (hist9.min(0) < FPA_DARK_CD)            # 5절
+        D = (C > FL_COUNT_GT) & (hist9.min(0) < FL_DARK_CD)            # 5절
         nD = _window_sums(D, kh, kw)
         f, a_pct = 0.0, 100.0 * nD.max() / roi
-        if D.any() and len(self.hist9) == FPA_HIST_FRAMES:
+        if D.any() and len(self.hist9) == FL_HIST_FRAMES:
             mask = D if sig9_ok is None else D & sig9_ok
-            S = _window_sums(_fpa_energy(hist9, mask), kh, kw)            # 6.6절
-            fW = fpa_risk_curve(self.x_coef * S, 100.0 * nD / roi, self.area_pct)
+            S = _window_sums(_band_energy(hist9, mask), kh, kw)            # 6.6절
+            fW = risk_curve(self.x_coef * S, 100.0 * nD / roi, self.area_pct)
             best = np.flatnonzero(fW == fW.max())                         # 동률이면 위험 픽셀 많은 창
             best = best[np.argmax(nD.ravel()[best])]
             f, a_pct = float(fW.ravel()[best]), 100.0 * nD.ravel()[best] / roi
@@ -241,47 +240,47 @@ class _FpaChannel:
                 "area": a_pct / 100.0}
 
 
-_FPA_IDLE = {"count": 0, "fail": False, "warn": False, "risk": 0.0, "area": 0.0}
+_FL_IDLE = {"count": 0, "fail": False, "warn": False, "risk": 0.0, "area": 0.0}
 
 
-class FpaCoreEngine:
+class FlashEngine:
     """프레임마다 update(frame) → (휘도 dict, 적색 dict).
     dict = count(진단 전환 수), fail, warn, risk(점수 R, 0~3.4), area(위험 면적 비율).
     area_thr: 면적 곡선 경계(설정값, 기본 0.25 = 25%)."""
 
     def __init__(self, window_frames, area_thr=AREA_THRESHOLD):
-        self.lum = _FpaChannel(window_frames, FPA_X_LUM, 100.0 * area_thr)
-        self.red = _FpaChannel(window_frames, FPA_X_RED, 100.0 * area_thr)
+        self.lum = _FlashChannel(window_frames, FL_X_LUM, 100.0 * area_thr)
+        self.red = _FlashChannel(window_frames, FL_X_RED, 100.0 * area_thr)
         self.prev = None
         self.sat_hist = []
         self.sat = None
         self.n = 0
 
     def update(self, frame_bgr):
-        LR, LG, LB = fpa_channels_cd(frame_bgr)
+        LR, LG, LB = channels_cd(frame_bgr)
         Y = (13933 * LR + 46871 * LG + 4732 * LB) >> 16                   # 1절
         diff = LR - LG - LB
         r9 = np.maximum(0, 3 * np.rint(1.6 * diff / 3)).astype(np.int64)   # 11절 9프레임 적색 신호
         q3 = 3 * np.maximum(0, _trunc_div(410 * diff + 128, 768))          # 11절 전환용 적색 신호
         sigma = (100 * LR) // (LR + LG + LB + 1)
-        sat = sigma > FPA_RED_SAT_PCT
+        sat = sigma > FL_RED_SAT_PCT
         self.sat = sat
         self.sat_hist.append(sat)
-        if len(self.sat_hist) > FPA_HIST_FRAMES:
+        if len(self.sat_hist) > FL_HIST_FRAMES:
             self.sat_hist.pop(0)
 
         # 9프레임이 모이기 전에는 이력만 쌓고 분석하지 않는다. 첫 분석 프레임의 휘도 전환은
-        # 직전 휘도를 0으로 놓고 판정(원본 버퍼 초기값) — pointplay 0.6~1.2초 위험도가 기준 결과와 일치.
+        # 직전 휘도를 0으로 놓고 판정한다(버퍼 초기값 0). 영상 시작 직후 깜빡임의 위험도가 이렇게 해야 맞았다.
         self.n += 1
-        if self.n < FPA_HIST_FRAMES:
+        if self.n < FL_HIST_FRAMES:
             self.lum.push(Y)
             self.red.push(r9)
             self.prev = (Y, q3, sat)
-            return dict(_FPA_IDLE), dict(_FPA_IDLE)
+            return dict(_FL_IDLE), dict(_FL_IDLE)
         Yp, qp, satp = self.prev
-        fl_l = _fpa_block_flag(Y, Yp, FPA_HIST_LUM)
-        fl_r = _fpa_block_flag(q3, qp, FPA_HIST_RED)
-        if self.n == FPA_HIST_FRAMES:
+        fl_l = _block_flag(Y, Yp, FL_HIST_LUM)
+        fl_r = _block_flag(q3, qp, FL_HIST_RED)
+        if self.n == FL_HIST_FRAMES:
             Yp = np.zeros_like(Y)
         self.prev = (Y, q3, sat)
         lum = self.lum.update(Y, Yp, fl_l, Y)
@@ -291,23 +290,23 @@ class FpaCoreEngine:
 
 def _preview_signals(frame_bgr):
     """원본 크기 프레임 → (휘도 cd, 적색 지표 cd, 포화 적색 마스크). 미리보기 강조용."""
-    LR, LG, LB = (_FPA_CD[frame_bgr[..., c]] for c in (2, 1, 0))
+    LR, LG, LB = (_FL_CD[frame_bgr[..., c]] for c in (2, 1, 0))
     Y = (13933 * LR + 46871 * LG + 4732 * LB) >> 16
     Rex = np.maximum(0.0, 1.6 * (LR - LG - LB))
-    sat = (100 * LR) // (LR + LG + LB + 1) > FPA_RED_SAT_PCT
+    sat = (100 * LR) // (LR + LG + LB + 1) > FL_RED_SAT_PCT
     return Y, Rex, sat
 
 
 def flash_mask(frame_bgr, prev_bgr):
     """두 프레임 사이 휘도 변화 ≥20 cd/m²이고 어두운 쪽 <160 cd/m²인 픽셀 — 미리보기 강조용."""
     (Y, _, _), (Yp, _, _) = _preview_signals(frame_bgr), _preview_signals(prev_bgr)
-    return (np.abs(Y - Yp) >= FPA_SWING_CD) & (np.minimum(Y, Yp) < FPA_DARK_CD)
+    return (np.abs(Y - Yp) >= FL_SWING_CD) & (np.minimum(Y, Yp) < FL_DARK_CD)
 
 
 def red_mask(frame_bgr, prev_bgr):
     """두 프레임 사이 적색 지표 변화 ≥20이고 어느 한쪽이 포화 적색인 픽셀 — 미리보기 강조용."""
     (_, R, s), (_, Rp, sp) = _preview_signals(frame_bgr), _preview_signals(prev_bgr)
-    return (np.abs(R - Rp) >= FPA_SWING_CD) & (s | sp)
+    return (np.abs(R - Rp) >= FL_SWING_CD) & (s | sp)
 
 
 # ──────────────────────────────────────────────────────────────────────────
@@ -461,7 +460,7 @@ def analyze_video(video_path, area_threshold=AREA_THRESHOLD,
     sat_area_series = []       # 포화 적색 존재 면적(전환 무관 — 적색 활동선용)
 
     # 휘도·적색 엔진
-    engine = FpaCoreEngine(window_frames, area_threshold)
+    engine = FlashEngine(window_frames, area_threshold)
     lum_count, lum_fail_flags, lum_risk, lum_area_series = [], [], [], []
     red_count, red_fail_flags, red_risk, red_area_series = [], [], [], []
     warn_flags = []            # 휘도·적색 경고(점수 0.1~0.4) 프레임
@@ -517,8 +516,8 @@ def analyze_video(video_path, area_threshold=AREA_THRESHOLD,
         return np.where(np.array(fail, dtype=bool) | (c < FAIL_TRANSITIONS), c,
                         FAIL_TRANSITIONS - 1).astype(np.int32)
 
-    lum_window_raw = np.array(lum_count, dtype=np.int32)      # 진단 실선 = 기준 휘도 횟수
-    red_window_raw = np.array(red_count, dtype=np.int32)      # 진단 실선 = 기준 적색 횟수
+    lum_window_raw = np.array(lum_count, dtype=np.int32)      # 진단 실선 = 휘도 전환 수
+    red_window_raw = np.array(red_count, dtype=np.int32)      # 진단 실선 = 적색 전환 수
     lum_window = judged(lum_count, lum_fail_flags)
     red_window = judged(red_count, red_fail_flags)
     lum_risk_arr = np.array(lum_risk, dtype=np.float32)
@@ -529,7 +528,7 @@ def analyze_video(video_path, area_threshold=AREA_THRESHOLD,
     lum_fail = bool((lum_window >= FAIL_TRANSITIONS).any())
     red_fail = bool((red_window >= FAIL_TRANSITIONS).any())
 
-    # 확장 플래시(9절): 경고 프레임(둘 다 FAIL 아님)이 최근 5초 중 4초 초과 & 현재도 경고.
+    # 지속 깜빡임(9절): 경고 프레임(둘 다 FAIL 아님)이 최근 5초 중 4초 초과 & 현재도 경고.
     w = np.array(warn_flags, bool) & ~np.array(lum_fail_flags, bool) & ~np.array(red_fail_flags, bool)
     M = max(1, int(round(EXTENDED_SECONDS * effective_fps)))
     csum = np.concatenate([[0], np.cumsum(w)])
@@ -577,10 +576,11 @@ def analyze_video(video_path, area_threshold=AREA_THRESHOLD,
 # ──────────────────────────────────────────────────────────────────────────
 # 출력
 # ──────────────────────────────────────────────────────────────────────────
-# ── 차트 (기준 결과창 실측: wuwa 화면 캡처의 픽셀 위치를 FPA 값과 프레임별로 대조) ──
+# ── 차트 ──
 # 세로축은 위험도 단위 0~3.5 일직선 하나. 점선 = 위험도 그대로, 실선 = 전환 수 × 0.5/7
 # (전환 1회 = 같은 간격, 전환 7회 = 위험도 0.5 = FAIL 기준과 같은 높이). 밴드 경계는
-# 0.25(PASS) / 0.45(CAUTION(PASS), 검은 합격선) / 0.65(CAUTION(FAIL)), 그 위가 FAIL.
+# 0.25(PASS) / 0.45(주의, 검은 기준선) / 0.65(경계), 그 위가 FAIL. 위험도는 0.1 단위라
+# 기준선(0.45) 위로 올라가는 점선은 0.5 이상 = FAIL이다.
 CHART_YMAX = 3.5
 CHART_BANDS = (0.25, 0.45, 0.65)
 CHART_PASS_LINE = 0.45
@@ -598,20 +598,20 @@ def risk_to_chart_y(risk):
 
 def print_summary(metrics):
     s = metrics["summary"]
-    print("=== 깜빡임 분석 결과 (Harding/ITU-R BT.1702-3) ===")
+    print("=== 깜빡임 분석 결과 (WCAG 2.3.1 / ITU-R BT.1702-3) ===")
     for key in ("fps", "effective_fps", "frames_processed"):
         print(f"  {key}: {s[key]}")
     print("  ─ 판정 ─")
     print(f"  휘도 플래시 FAIL:   {s['luminance_fail']}")
     print(f"  적색 플래시 FAIL:   {s['red_fail']}")
-    print(f"  확장 플래시 경고:    {s['extended_flash_warn']}")
+    print(f"  지속 깜빡임 경고:    {s['extended_flash_warn']}")
     print(f"  1초내 최대 전환수:   {s['flash_max_per_window']} (FAIL 기준 {FAIL_TRANSITIONS})")
     print(f"  >>> 최종 등급: {s['verdict']}")
 
 
 def plot_unified(metrics):
-    """기준 결과창 모양으로 그린다(GUI와 같은 규칙: 위험도 축 0~3.5, 점선 = 위험도,
-    실선 = 전환 수×0.5/7, 밴드 0.25/0.45/0.65, 검은 합격선 0.45)."""
+    """GUI와 같은 규칙으로 그린다(위험도 축 0~3.5, 점선 = 위험도, 실선 = 전환 수×0.5/7,
+    밴드 0.25/0.45/0.65, 검은 기준선 0.45). matplotlib 기본 글꼴에 한글이 없어 문구는 영어."""
     t = metrics["times"]
     verdict = metrics["summary"]["verdict"]
     ext = metrics["extended_series"]
@@ -619,7 +619,7 @@ def plot_unified(metrics):
     fig, ax = plt.subplots(figsize=(12, 6))
     ax.set_facecolor("#c9ccd0")
     lo = 0.0
-    for lab, hi, shade in zip(["PASS", "CAUTION (PASS)", "CAUTION (FAIL)"], CHART_BANDS,
+    for lab, hi, shade in zip(["PASS", "Caution", "Borderline"], CHART_BANDS,
                               ["#c9ccd0", "#b3b7bb", "#b3b7bb"]):
         ax.axhspan(lo, hi, color=shade, zorder=0)
         ax.text((t[0] if len(t) else 0), (lo + hi) / 2, "  " + lab, va="center", ha="left",
@@ -630,21 +630,21 @@ def plot_unified(metrics):
     ax.axhline(CHART_PASS_LINE, color="black", linewidth=0.8, zorder=1)
 
     ax.plot(t, risk_to_chart_y(metrics["lum_risk"]), color="white", linestyle=":", linewidth=2.2,
-            label="Luminance flash")
+            label="Luminance risk")
     ax.plot(t, risk_to_chart_y(metrics["red_risk"]), color="red", linestyle=":", linewidth=2.0,
-            label="Red flash")
+            label="Red risk")
     ax.plot(t, np.where(ext >= 0.8, ext * CHART_BANDS[0], 0.0), color="blue", linewidth=1.2,
-            label="Extended Flash")
+            label="Sustained flashing")
     ax.plot(t, count_to_chart_y(metrics["lum_window_raw"]), color="white", linewidth=1.0,
-            label="Lum flash diag")
+            label="Luminance transitions")
     ax.plot(t, count_to_chart_y(metrics["red_window_raw"]), color="darkred", linewidth=1.0,
-            label="Red flash diag")
+            label="Red transitions")
 
     ax.set_xlabel("Time (s)")
     ax.set_yticks([])
     ax.set_ylim(0, CHART_YMAX)
     ax.set_xlim(t[0] if len(t) else 0, t[-1] if len(t) else 1)
-    ax.set_title(f"WCAG 2.3.1 Flash Analysis (Harding / ITU-R BT.1702-3)   —   {verdict}")
+    ax.set_title(f"WCAG 2.3.1 Flash Analysis   —   {verdict}")
     legend = ax.legend(loc="upper right", fontsize=7)
     legend.get_frame().set_facecolor("#c9ccd0")
     plt.tight_layout()
@@ -652,7 +652,7 @@ def plot_unified(metrics):
 
 
 def main():
-    ap = argparse.ArgumentParser(description="광과민성 발작 분석 (fpaCore 수식 재구현)")
+    ap = argparse.ArgumentParser(description="광과민성 발작(깜빡임) 분석 — WCAG 2.3.1")
     ap.add_argument("--video", required=True, help="입력 비디오 경로")
     ap.add_argument("--area_threshold", type=float, default=AREA_THRESHOLD, help="판정 창 위험 면적 경계 (기본 0.25 = 25%%)")
     ap.add_argument("--window", type=float, default=WINDOW_SECONDS, help="슬라이딩 윈도우 초 (기본 1.0)")
