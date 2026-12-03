@@ -17,6 +17,7 @@ const el = {
   detail: $("detail"), dKind: $("d-kind"), dRange: $("d-range"), dMeta: $("d-meta"), thumbs: $("thumbs"), gauges: $("gauges"),
   framePrev: $("btn-frame-prev"), frameNext: $("btn-frame-next"), speed: $("speed"), loop: $("btn-loop"),
   zoomIn: $("btn-zoom-in"), zoomOut: $("btn-zoom-out"), zoomReset: $("btn-zoom-reset"), zoomRange: $("zoom-range"),
+  btnReport: $("btn-report"),
 };
 const thumbImgs = [0, 1, 2].map((i) => $(`th-${i}`));
 const thumbCaps = [0, 1, 2].map((i) => $(`tc-${i}`));
@@ -86,6 +87,7 @@ function setThumbSource(src) {
 function pick(f) {
   if (!f || busy()) return;
   S.file = f;
+  S.srcUrl = null;
   setVideo(null);
   S.url = URL.createObjectURL(f);
   el.video.src = S.url;
@@ -97,6 +99,7 @@ function pickUrl(url) {
   url = url.trim();
   if (!url || busy()) return;
   S.file = null;
+  S.srcUrl = url;
   setVideo(null);
   el.fileName.textContent = url;
   start({ url });
@@ -129,6 +132,7 @@ function setPhase(phase) {
   el.urlForm2.hidden = phase === "running" || phase === "empty";
   el.progress.hidden = phase !== "running";
   el.overview.hidden = phase !== "done";
+  el.btnReport.hidden = phase !== "done";
   el.detail.hidden = true;
   updateLoopButton();
 }
@@ -335,27 +339,34 @@ function grabFrame(time) {
     thumbVideo.currentTime = time;
   });
 }
+const canThumb = () => !el.video.hidden && !!thumbVideo.getAttribute("src");
+// 구간의 시작·최고 위험·끝 장면 [3장]. 보조 비디오 하나로 차례대로 찍는다(큐). isStale()이 참이면 건너뛴다.
+function getThumbs(g, isStale = () => false) {
+  const key = `${g.start}|${g.end}`;
+  const job = thumbQueue.then(async () => {
+    if (thumbCache.has(key)) return thumbCache.get(key);
+    if (isStale()) return null;
+    if (thumbVideo.readyState < 1) await new Promise((r) => thumbVideo.addEventListener("loadedmetadata", r, { once: true }));
+    const shots = [];
+    for (const t of [g.start, g.peak, g.end]) {
+      if (isStale()) return null;
+      shots.push(await grabFrame(Math.min(t + S.dt / 2, Math.max(0, thumbVideo.duration - 0.01))));
+    }
+    thumbCache.set(key, shots);
+    return shots;
+  });
+  thumbQueue = job.catch(() => null);
+  return job;
+}
 function loadThumbs(g) {
   const token = ++thumbToken;
   thumbImgs.forEach((img) => img.removeAttribute("src"));
-  if (el.video.hidden || !thumbVideo.getAttribute("src")) { el.thumbs.hidden = true; return; }
+  if (!canThumb()) { el.thumbs.hidden = true; return; }
   el.thumbs.hidden = false;
-  const key = `${g.start}|${g.end}`;
-  // 보조 비디오 하나로 차례대로 찍는다 — 빠르게 다른 구간을 누르면 앞 요청은 건너뛴다
-  thumbQueue = thumbQueue.then(async () => {
-    if (token !== thumbToken) return;
-    let shots = thumbCache.get(key);
-    if (!shots) {
-      if (thumbVideo.readyState < 1) await new Promise((r) => thumbVideo.addEventListener("loadedmetadata", r, { once: true }));
-      shots = [];
-      for (const t of [g.start, g.peak, g.end]) {
-        if (token !== thumbToken) return;
-        shots.push(await grabFrame(Math.min(t + S.dt / 2, Math.max(0, thumbVideo.duration - 0.01))));
-      }
-      thumbCache.set(key, shots);
-    }
-    if (token === thumbToken) shots.forEach((u, i) => { thumbImgs[i].src = u; });
-  }).catch(() => { if (token === thumbToken) el.thumbs.hidden = true; });
+  // 빠르게 다른 구간을 누르면 앞 요청은 건너뛴다
+  getThumbs(g, () => token !== thumbToken)
+    .then((shots) => { if (shots && token === thumbToken) shots.forEach((u, i) => { thumbImgs[i].src = u; }); })
+    .catch(() => { if (token === thumbToken) el.thumbs.hidden = true; });
 }
 
 // ── 문제 목록 ──
@@ -588,9 +599,9 @@ function scheduleRedraw() { if (!pending) { pending = true; requestAnimationFram
 function redraw() { drawStrip(); drawChart(); }
 window.addEventListener("resize", scheduleRedraw);
 
-function setup(canvas) {
-  const dpr = window.devicePixelRatio || 1;
-  const W = canvas.clientWidth, H = canvas.clientHeight;
+function setup(canvas, size) {                             // size = {w, h}: 화면에 없는 캔버스(보고서 이미지)용
+  const dpr = size ? 2 : window.devicePixelRatio || 1;
+  const W = size ? size.w : canvas.clientWidth, H = size ? size.h : canvas.clientHeight;
   if (!W || !H) return null;
   if (canvas.width !== Math.round(W * dpr) || canvas.height !== Math.round(H * dpr)) {
     canvas.width = Math.round(W * dpr); canvas.height = Math.round(H * dpr);
@@ -604,8 +615,9 @@ function setup(canvas) {
 const C = { fail: "#d7263d", warn: "#e39a0b", ink: "#17202a", muted: "#5f6b78", line: "#d3d9e0", lum: "#2f3e4f", ext: "#3b82c4" };
 
 // 위험도 띠: 픽셀 열마다 그 시간 범위의 최고 위험도를 색으로 (경고 = 호박색 농도, FAIL = 빨강)
-function drawStrip() {
-  const c = setup(el.strip);
+// opt.still: 보고서용 — 재생 위치·선택·확대 범위 표시 없이, opt.warn으로 경고 표시 여부
+function drawStrip(target = el.strip, opt = {}) {
+  const c = setup(target, opt.size);
   if (!c) return;
   const { ctx, W, H } = c;
   const X = xMax();
@@ -620,13 +632,14 @@ function drawStrip() {
       const r = Math.max(S.lr[i], S.rr[i]);
       for (let x = x0; x <= x1 && x < col.length; x++) if (r > col[x]) col[x] = r;
     }
-    const showWarn = el.showWarn.checked || S.phase !== "done";
+    const showWarn = opt.still ? opt.warn : el.showWarn.checked || S.phase !== "done";
     for (let x = 0; x < col.length; x++) {
       const r = col[x];
       if (r >= CFG.risk_fail) { ctx.fillStyle = C.fail; ctx.fillRect(x, 0, 1, H); }
       else if (r > 0 && showWarn) { ctx.globalAlpha = 0.3 + Math.min(1, r / 0.4) * 0.55; ctx.fillStyle = C.warn; ctx.fillRect(x, 6, 1, H - 12); ctx.globalAlpha = 1; }
     }
   }
+  if (opt.still) return;
   if (S.view) {                                            // 그래프가 확대해서 보고 있는 범위
     const a = (S.view[0] / X) * W, b = (S.view[1] / X) * W;
     ctx.fillStyle = "rgba(255, 255, 255, 0.55)";
@@ -653,19 +666,22 @@ function tickStep(span, width) {
 }
 
 // 위험도 그래프: 세로축 위험도. 기준선(0.5) 위는 연한 빨강, 전환 수는 7회 = 0.5 높이
-function drawChart() {
-  const c = setup(el.chart);
+// opt.still: 보고서용 — 영상 전체 범위, 재생 위치·선택 표시 없음
+function drawChart(target = el.chart, opt = {}) {
+  const c = setup(target, opt.size);
   if (!c) return;
   const { ctx, W, H } = c;
   const L = CHART_L, B = CHART_B, T = CHART_T;
   const pw = W - L, ph = H - B - T;
-  const [X0, X1] = viewRange();
+  const range = opt.still ? [0, xMax()] : viewRange();
+  const [X0, X1] = range;
   const ymax = CFG.ymax;                                     // GUI와 같은 0~3.5 고정 — 그래프 높이를 그대로 비교할 수 있게
   const px = (t) => L + ((t - X0) / (X1 - X0)) * pw;
   const py = (v) => T + ph - (Math.min(v, ymax) / ymax) * ph;
 
   ctx.fillStyle = "#fdf2f4"; ctx.fillRect(L, T, pw, py(CFG.pass_line) - T);
   ctx.font = "12px " + getComputedStyle(document.body).fontFamily; ctx.textBaseline = "middle";
+  if (opt.still) { ctx.fillStyle = "#fff"; ctx.fillRect(0, 0, W, H); ctx.fillStyle = "#fdf2f4"; ctx.fillRect(L, T, pw, py(CFG.pass_line) - T); }
 
   // 세로축 눈금
   ctx.fillStyle = C.muted; ctx.textAlign = "right";
@@ -694,31 +710,31 @@ function drawChart() {
   ctx.save();                                               // 그래프 영역 밖(눈금 자리)으로 선이 나가지 않게
   ctx.beginPath(); ctx.rect(L, 0, pw, T + ph); ctx.clip();
   // 선택한 문제 구간
-  const g = S.visible[S.current];
+  const g = opt.still ? null : S.visible[S.current];
   if (g && S.phase === "done") {
     ctx.fillStyle = "rgba(23, 32, 42, 0.08)";
     ctx.fillRect(px(g.start), T, Math.max(2, px(g.end + S.dt) - px(g.start)), ph);
   }
 
   const k = CFG.risk_fail / CFG.fail_transitions;
-  const on = (s) => !S.hidden.has(s);
-  if (on("lc")) series(ctx, S.lc, (v) => v * k, C.lum, 1, null, px, py, 0.55);
-  if (on("rc")) series(ctx, S.rc, (v) => v * k, C.fail, 1, null, px, py, 0.55);
-  if (on("ext") && S.ext) series(ctx, S.ext, (v) => (v >= 0.8 ? v * CFG.bands[0] : 0), C.ext, 2, null, px, py, 1);
-  if (on("lr")) series(ctx, S.lr, (v) => Math.min(v, CFG.risk_max), C.lum, 2.5, [1, 4], px, py, 1);
-  if (on("rr")) series(ctx, S.rr, (v) => Math.min(v, CFG.risk_max), C.fail, 2.5, [1, 4], px, py, 1);
+  const on = (s) => opt.still || !S.hidden.has(s);          // 보고서에는 선을 모두 그린다
+  if (on("lc")) series(ctx, S.lc, (v) => v * k, C.lum, 1, null, px, py, 0.55, range);
+  if (on("rc")) series(ctx, S.rc, (v) => v * k, C.fail, 1, null, px, py, 0.55, range);
+  if (on("ext") && S.ext) series(ctx, S.ext, (v) => (v >= 0.8 ? v * CFG.bands[0] : 0), C.ext, 2, null, px, py, 1, range);
+  if (on("lr")) series(ctx, S.lr, (v) => Math.min(v, CFG.risk_max), C.lum, 2.5, [1, 4], px, py, 1, range);
+  if (on("rr")) series(ctx, S.rr, (v) => Math.min(v, CFG.risk_max), C.fail, 2.5, [1, 4], px, py, 1, range);
 
-  if (S.t.length || el.video.duration) {
+  if (!opt.still && (S.t.length || el.video.duration)) {
     const x = Math.round(px(playhead())) + 0.5;
     ctx.strokeStyle = C.ink; ctx.lineWidth = 1.5; ctx.beginPath(); ctx.moveTo(x, T); ctx.lineTo(x, T + ph); ctx.stroke();
   }
   ctx.restore();
 }
 
-function series(ctx, values, f, color, width, dash, px, py, alpha) {
+function series(ctx, values, f, color, width, dash, px, py, alpha, range) {
   const t = S.t, n = Math.min(values.length, t.length);
   if (n < 2) return;
-  const [v0, v1] = viewRange();                            // 보이는 범위(+앞뒤 한 점)만 그린다
+  const [v0, v1] = range;                                  // 보이는 범위(+앞뒤 한 점)만 그린다
   const i0 = Math.max(0, indexAt(v0) - 1), i1 = Math.min(n - 1, Math.max(0, indexAt(v1)) + 1);
   ctx.save();
   ctx.globalAlpha = alpha; ctx.strokeStyle = color; ctx.lineWidth = width; ctx.lineJoin = "round";
@@ -737,5 +753,128 @@ el.legend.addEventListener("click", (e) => {
   b.classList.toggle("on", !S.hidden.has(s));
   drawChart();
 });
+
+// ── 보고서: 미리보기 → 인쇄(PDF로 저장) 또는 HTML 파일로 저장 ──
+const rp = {
+  box: $("report"), page: $("rp-page"), warn: $("rp-warn"), status: $("rp-status"),
+  print: $("rp-print"), html: $("rp-html"), close: $("rp-close"),
+};
+let rpToken = 0;
+const esc = (v) => String(v).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+
+el.btnReport.addEventListener("click", () => { rp.warn.checked = el.showWarn.checked; rp.box.hidden = false; buildReport(); });
+rp.close.addEventListener("click", () => { rp.box.hidden = true; rpToken++; });
+rp.warn.addEventListener("change", buildReport);
+rp.print.addEventListener("click", () => { document.body.classList.add("printing"); window.print(); });
+window.addEventListener("afterprint", () => document.body.classList.remove("printing"));
+rp.html.addEventListener("click", saveReportHtml);
+
+function reportImage(draw, w, h, opt) {
+  const c = document.createElement("canvas");
+  draw(c, { size: { w, h }, still: true, ...opt });
+  return c.toDataURL("image/png");
+}
+
+async function buildReport() {
+  const token = ++rpToken, r = S.result;
+  if (!r) return;
+  const o = r.overview, d = Math.max(o.duration, 1e-6), withWarn = rp.warn.checked;
+  const segs = S.segments.filter((g) => g.kind === "FAIL" || withWarn);
+  const fails = S.segments.filter((g) => g.kind === "FAIL").length;
+  const yn = (b) => (b ? "<b>있음</b>" : "없음");
+  const metric = (label, value, note, over) => `<div><dt>${label}</dt><dd class="${over ? "over" : ""}">${value}<small>${note}</small></dd></div>`;
+  const issue = (g, i) => `
+    <section class="rp-issue ${g.kind === "FAIL" ? "fail" : ""}" data-i="${i}">
+      <div class="rp-issue-head"><span class="n">#${i + 1}</span><span class="rp-tag">${g.kind === "FAIL" ? "FAIL" : "경고"}</span>
+        <b>${fmt(g.start)} ~ ${fmt(g.end)}</b><span>${g.duration.toFixed(2)}초, ${g.channel === "red" ? "적색" : "휘도"} 깜빡임</span></div>
+      <div class="rp-thumbs" hidden>${["시작", "최고 위험", "끝"].map((lab, k) => `<figure><img alt="${lab} 장면"><figcaption>${lab} ${fmt([g.start, g.peak, g.end][k])}</figcaption></figure>`).join("")}</div>
+      <dl class="rp-nums">
+        <div><dt>위험도</dt><dd class="${g.risk >= CFG.risk_fail ? "over" : ""}">${g.risk.toFixed(1)} <small>기준 0.5</small></dd></div>
+        <div><dt>1초 깜빡임</dt><dd class="${g.transitions >= r.fail_transitions ? "over" : ""}">${(g.transitions / 2).toFixed(1)}회 <small>전환 ${g.transitions}회, 기준 3회 초과</small></dd></div>
+        <div><dt>깜빡임 면적</dt><dd class="${g.area > o.area_threshold ? "over" : ""}">${pctText(g.area)} <small>기준 ${pctText(o.area_threshold)}</small></dd></div>
+      </dl>
+    </section>`;
+
+  rp.page.innerHTML = `
+    <h1>깜빡임 검사 보고서</h1>
+    <dl class="rp-meta">
+      <dt>영상</dt><dd>${esc(el.fileName.textContent)}</dd>
+      ${S.srcUrl ? `<dt>주소</dt><dd>${esc(S.srcUrl)}</dd>` : ""}
+      <dt>영상 정보</dt><dd>길이 ${fmt(o.duration, 0)}, ${r.fps.toFixed(2).replace(/\.?0+$/, "")}fps, ${r.frames}프레임</dd>
+      <dt>검사 기준</dt><dd>WCAG 2.3.1 Three Flashes or Below Threshold</dd>
+      <dt>분석 일시</dt><dd>${esc(new Date().toLocaleString("ko-KR"))}</dd>
+    </dl>
+    <div class="rp-verdict"><div class="rp-badge ${r.verdict === "PASS" ? "pass" : "fail"}">${r.verdict}</div><p>${esc(el.line.textContent)}</p></div>
+    <dl class="rp-metrics">
+      ${metric("FAIL 시간", secText(o.fail_sec), `영상의 ${pctText(o.fail_sec / d)}`, o.fail_sec > 0)}
+      ${metric("최고 위험도", o.max_risk.toFixed(1), o.max_risk > 0 ? `${fmt(o.max_risk_at)}, 기준 0.5` : "기준 0.5", o.max_risk >= CFG.risk_fail)}
+      ${metric("최대 1초 깜빡임", `${(o.max_transitions / 2).toFixed(1)}회`, `전환 ${o.max_transitions}회, 기준 3회 초과`, o.max_transitions >= r.fail_transitions)}
+      ${metric("최대 깜빡임 면적", pctText(o.max_area), `기준 ${pctText(o.area_threshold)}`, o.max_area > o.area_threshold)}
+    </dl>
+    <p class="rp-flags">휘도 FAIL ${yn(r.luminance_fail)}, 적색 FAIL ${yn(r.red_fail)}, 지속 깜빡임 경고 ${yn(r.extended_warn)}.
+      영상 시간 중 PASS ${pctText(Math.max(0, 1 - (o.fail_sec + o.warn_sec) / d))}, 경고 ${pctText(o.warn_sec / d)}, FAIL ${pctText(o.fail_sec / d)}.</p>
+
+    <h2>위험도 타임라인</h2>
+    <figure class="rp-fig"><img alt="위험도 띠" src="${reportImage(drawStrip, 1000, 36, { warn: withWarn })}">
+      <figcaption>영상 전체. 빨강은 FAIL, 호박색은 경고${withWarn ? "" : "(이 보고서에서는 숨김)"}이에요.</figcaption></figure>
+    <figure class="rp-fig"><img alt="위험도 그래프" src="${reportImage(drawChart, 1000, 280)}">
+      <figcaption>점선은 위험도(진한 회색 휘도, 빨강 적색), 실선은 1초 전환 수(7회가 위험도 0.5 높이), 파란 선은 지속 깜빡임.
+        빨간 점선이 FAIL 기준 0.5예요. 세로축 0~3.5.</figcaption></figure>
+
+    <h2>문제 구간 ${segs.length}개${withWarn ? ` (FAIL ${fails}개, 경고 ${segs.length - fails}개)` : ""}</h2>
+    ${segs.length ? segs.map(issue).join("") : `<p class="rp-empty">${fails || !S.segments.length ? "문제 구간이 없어요." : "FAIL 구간이 없어요. 경고 구간은 이 보고서에서 숨겼어요."}</p>`}
+
+    <h2>판정 기준</h2>
+    <ul class="rp-notes">
+      <li>영상의 어느 프레임이든 위험도가 0.5 이상이면 FAIL이에요. 0.1~0.4는 경고로, 판정에는 영향이 없어요.</li>
+      <li>위험도는 깜빡임 세기와 깜빡이는 면적을 합친 점수예요(0.0~3.4).</li>
+      <li>1초 깜빡임: 밝기가 오르내리는 전환 2회가 깜빡임 1회예요. 1초에 3회 초과(전환 7회 이상)면 위험해요.</li>
+      <li>깜빡임 면적: 시야 중심 10° 범위(화면 가로·세로의 1/3) 안에서 깜빡이는 부분의 비율이에요. 25%를 넘으면 위험해요.</li>
+      <li>휘도 깜빡임은 밝기 변화, 적색 깜빡임은 채도 높은 빨강으로 바뀌거나 벗어나는 변화예요.</li>
+    </ul>
+    <p class="rp-foot">WCAG Flash Analyzer로 만든 보고서예요.</p>`;
+
+  // 구간별 장면 캡처 (재생할 수 있는 영상일 때만)
+  rp.print.disabled = rp.html.disabled = true;
+  rp.status.textContent = "";
+  if (canThumb()) {
+    const cards = rp.page.querySelectorAll(".rp-issue");
+    for (let i = 0; i < segs.length; i++) {
+      rp.status.textContent = `장면 캡처 중 ${i + 1} / ${segs.length}`;
+      let shots = null;
+      try { shots = await getThumbs(segs[i], () => token !== rpToken); } catch { shots = null; }
+      if (token !== rpToken) return;
+      if (!shots) continue;
+      const box = cards[i].querySelector(".rp-thumbs");
+      box.querySelectorAll("img").forEach((img, k) => { img.src = shots[k]; });
+      box.hidden = false;
+    }
+  } else if (segs.length) {
+    rp.status.textContent = "이 영상은 브라우저에서 재생할 수 없어 장면 캡처를 넣지 못했어요.";
+  }
+  if (token !== rpToken) return;
+  if (rp.status.textContent.startsWith("장면 캡처")) rp.status.textContent = "";
+  rp.print.disabled = rp.html.disabled = false;
+}
+
+async function saveReportHtml() {
+  let css = "";
+  try { css = await (await fetch("report.css")).text(); } catch { css = ""; }
+  const base = (el.fileName.textContent || "영상").replace(/\.[^.]+$/, "").replace(/[\\/:*?"<>|]/g, "_").slice(0, 80);
+  const doc = `<!doctype html>
+<html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>${esc(base)} 깜빡임 검사 보고서</title>
+<style>${css}
+body { margin: 0; padding: 24px 12px; background: #d9dee4; }
+@media print { body { padding: 0; background: #fff; } .rp-page { width: auto; padding: 0; box-shadow: none; } }</style>
+</head><body>${rp.page.outerHTML}</body></html>`;
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob([doc], { type: "text/html" }));
+  a.download = `${base}_깜빡임검사보고서.html`;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+}
 
 setPhase("empty");

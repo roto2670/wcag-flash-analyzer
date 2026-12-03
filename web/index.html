@@ -5,6 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>WCAG Flash Analyzer</title>
   <link rel="stylesheet" href="style.css">
+  <link rel="stylesheet" href="report.css">
 </head>
 <body class="is-empty">
   <header class="appbar">
@@ -15,6 +16,7 @@
       <button class="btn" type="submit">분석</button>
     </form>
     <button class="btn" id="btn-stop" hidden>분석 중지</button>
+    <button class="btn primary" id="btn-report" hidden>보고서</button>
     <label class="btn" id="btn-new" hidden>
       다른 영상 분석
       <input type="file" id="file-input-2" accept="video/*,.avi,.mkv,.mov,.mp4,.webm" hidden>
@@ -134,6 +136,21 @@
       <p id="details" class="details"></p>
     </section>
   </main>
+
+  <!-- 보고서 미리보기: 인쇄(PDF로 저장) 또는 HTML 파일로 저장 -->
+  <div id="report" class="report" hidden>
+    <div class="rp-bar">
+      <b>보고서 미리보기</b>
+      <label class="toggle"><input type="checkbox" id="rp-warn"> 경고 구간 포함</label>
+      <span id="rp-status" class="sub"></span>
+      <span class="rp-actions">
+        <button class="btn primary" id="rp-print" title="인쇄 창에서 대상을 'PDF로 저장'으로 고르세요">PDF로 저장</button>
+        <button class="btn" id="rp-html">HTML 파일로 저장</button>
+        <button class="btn" id="rp-close">닫기</button>
+      </span>
+    </div>
+    <div class="rp-scroll"><article id="rp-page" class="rp-page"></article></div>
+  </div>
 
   <div id="drop-overlay" class="drop-overlay" hidden><span>놓으면 이 영상을 분석해요</span></div>
   <script src="app.js"></script>
