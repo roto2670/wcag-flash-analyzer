@@ -1,7 +1,11 @@
 /* 보고서 — 화면 미리보기와 인쇄(PDF)·HTML 저장에 같이 쓴다. A4 폭(약 794px) 기준. */
 .report { position: fixed; inset: 0; z-index: 20; display: flex; flex-direction: column; background: #d9dee4; }
 .report[hidden] { display: none; }
-.rp-bar { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; padding: 10px 20px; background: #fff; border-bottom: 1px solid #d3d9e0; }
+.rp-bar { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; padding: 10px 20px; background: #fff; border-bottom: 1px solid #d3d9e0; color: #17202a; }
+.rp-bar .toggle, .rp-bar .sub { color: #5f6b78; }
+.rp-bar .btn { background: #fff; border-color: #d3d9e0; color: #17202a; }
+.rp-bar .btn:hover { border-color: #17202a; }
+.rp-bar .btn.primary { background: #17202a; border-color: #17202a; color: #fff; }
 .rp-actions { margin-left: auto; display: flex; gap: 8px; }
 .rp-scroll { flex: 1; overflow: auto; padding: 24px 16px 48px; }
 

@@ -37,14 +37,14 @@
     </form>
   </main>
 
-  <!-- 분석 화면 -->
+  <!-- 분석 화면: 한 문장 판정 → 밝기 지도·위험도 파형(가로 전체) → 영상 | 선택 구간 → 자세한 그래프 -->
   <main id="workspace" class="workspace" hidden>
     <section class="summary" aria-live="polite">
       <div id="verdict" class="verdict">분석 중</div>
       <div class="summary-text">
         <p id="summary-line">영상을 분석하고 있어요.</p>
-        <div class="progress" id="progress"><div id="progress-bar"></div></div>
         <p id="summary-sub" class="sub"></p>
+        <div class="progress" id="progress"><div id="progress-bar"></div></div>
       </div>
       <div class="overview" id="overview" hidden>
         <dl class="metrics">
@@ -53,12 +53,29 @@
           <div><dt>최대 1초 깜빡임</dt><dd id="m-flash">—</dd></div>
           <div><dt>최대 깜빡임 면적</dt><dd id="m-area">—</dd></div>
         </dl>
-        <div class="dist">
+        <p class="flags" id="flags"></p>
+        <div class="dist" hidden>
           <div class="dist-bar" id="dist-bar" aria-hidden="true"><span class="d-pass"></span><span class="d-warn"></span><span class="d-fail"></span></div>
           <p class="dist-legend" id="dist-legend"></p>
         </div>
-        <p class="flags" id="flags"></p>
       </div>
+    </section>
+
+    <!-- 타임라인: 밝기 지도(시간 × 화면 위아래 위치, 실제 밝기) + 위험도 파형 + 문제 구간 -->
+    <section class="timeline">
+      <div class="tl-head">
+        <h2 id="issues-title">문제 구간</h2>
+        <div class="nav">
+          <button class="icon-btn" id="btn-prev" title="이전 문제 (←)" aria-label="이전 문제">‹</button>
+          <button class="icon-btn" id="btn-next" title="다음 문제 (→)" aria-label="다음 문제">›</button>
+        </div>
+        <label class="toggle"><input type="checkbox" id="show-warn" checked> 경고 구간도 보기</label>
+        <p class="tl-hint">위 지도: 가로는 시간, 세로는 화면 위→아래, 회색은 밝기, <i class="key-l">노랑</i>은 휘도·<i class="key-r">청록</i>은 적색 깜빡임 위치. 아래: 위험도 파형</p>
+      </div>
+      <div class="map-wrap"><canvas id="map" aria-label="밝기 지도. 누르면 그 시점으로 이동"></canvas></div>
+      <div class="strip-wrap"><canvas id="strip" aria-label="위험도 파형. 누르면 그 시점으로 이동"></canvas></div>
+      <ol id="issue-list" class="issue-list"></ol>
+      <p id="issues-empty" class="issues-empty">분석이 끝나면 문제 구간이 여기에 나와요.</p>
     </section>
 
     <div class="review">
@@ -67,9 +84,6 @@
           <video id="video" controls preload="metadata"></video>
           <canvas id="overlay" class="overlay" aria-hidden="true"></canvas>
           <p id="video-note" class="video-note" hidden>이 형식은 브라우저에서 재생할 수 없어요. 분석 결과와 그래프는 그대로 볼 수 있어요.</p>
-        </div>
-        <div class="strip-wrap">
-          <canvas id="strip" aria-label="위험도 타임라인. 누르면 그 시점으로 이동"></canvas>
         </div>
         <div class="readout">
           <span id="readout-time">0:00.00</span>
@@ -88,51 +102,42 @@
           </div>
           <span class="keys" title="Space 재생·정지, ← → 이전·다음 문제, , . 한 프레임, L 구간 반복, A 깜빡이는 영역">단축키 Space ← → , . L A</span>
         </div>
-        <div class="detail" id="detail" hidden>
-          <div class="detail-head">
-            <span id="d-kind" class="tag"></span>
-            <b id="d-range"></b>
-            <span id="d-meta" class="sub"></span>
-          </div>
-          <div class="thumbs" id="thumbs">
-            <figure><img id="th-0" alt=""><figcaption id="tc-0">시작</figcaption></figure>
-            <figure class="key"><img id="th-1" alt=""><figcaption id="tc-1">최고 위험</figcaption></figure>
-            <figure><img id="th-2" alt=""><figcaption id="tc-2">끝</figcaption></figure>
-          </div>
-          <div class="gauges" id="gauges"></div>
-          <div class="advice" id="advice"></div>
-        </div>
       </section>
 
-      <aside class="issues">
-        <div class="issues-head">
-          <h2 id="issues-title">문제 구간</h2>
-          <div class="nav">
-            <button class="icon-btn" id="btn-prev" title="이전 문제 (←)" aria-label="이전 문제">‹</button>
-            <button class="icon-btn" id="btn-next" title="다음 문제 (→)" aria-label="다음 문제">›</button>
-          </div>
+      <section class="detail" id="detail" hidden>
+        <div class="detail-head">
+          <span id="d-kind" class="tag"></span>
+          <b id="d-range"></b>
+          <span id="d-meta" class="sub"></span>
         </div>
-        <label class="toggle"><input type="checkbox" id="show-warn" checked> 경고 구간도 보기</label>
-        <ol id="issue-list" class="issue-list"></ol>
-        <p id="issues-empty" class="issues-empty">분석이 끝나면 문제 구간이 여기에 나와요.</p>
-      </aside>
+        <div class="thumbs" id="thumbs">
+          <figure><img id="th-0" alt=""><figcaption id="tc-0">시작</figcaption></figure>
+          <figure class="key"><img id="th-1" alt=""><figcaption id="tc-1">최고 위험</figcaption></figure>
+          <figure><img id="th-2" alt=""><figcaption id="tc-2">끝</figcaption></figure>
+        </div>
+        <div class="gauges" id="gauges"></div>
+        <div class="advice" id="advice"></div>
+      </section>
+      <section class="detail-empty" id="detail-empty">
+        <p>문제 구간을 고르면 장면, 수치, 원인과 통과 조건이 여기에 나와요.</p>
+      </section>
     </div>
 
     <section class="chart-card">
       <div class="chart-head">
         <h2>위험도 그래프</h2>
-        <div class="zoom" role="group" aria-label="그래프 확대">
-          <button class="icon-btn sm" id="btn-zoom-out" title="축소" aria-label="축소">−</button>
-          <button class="icon-btn sm" id="btn-zoom-in" title="확대 (그래프 위에서 휠)" aria-label="확대">+</button>
-          <button class="btn sm" id="btn-zoom-reset">전체 보기</button>
-          <span id="zoom-range" class="sub"></span>
-        </div>
         <div class="legend" id="legend">
           <button data-series="lr" class="on"><i class="sw lum dot"></i>휘도 위험도</button>
           <button data-series="rr" class="on"><i class="sw red dot"></i>적색 위험도</button>
           <button data-series="lc" class="on"><i class="sw lum"></i>휘도 전환 수</button>
           <button data-series="rc" class="on"><i class="sw red"></i>적색 전환 수</button>
           <button data-series="ext" class="on"><i class="sw ext"></i>지속 깜빡임</button>
+        </div>
+        <div class="zoom" role="group" aria-label="그래프 확대">
+          <span id="zoom-range" class="sub"></span>
+          <button class="icon-btn sm" id="btn-zoom-out" title="축소" aria-label="축소">−</button>
+          <button class="icon-btn sm" id="btn-zoom-in" title="확대 (그래프 위에서 휠)" aria-label="확대">+</button>
+          <button class="btn sm" id="btn-zoom-reset">전체 보기</button>
         </div>
       </div>
       <div class="chart-wrap"><canvas id="chart"></canvas></div>

@@ -47,6 +47,15 @@ def _grid_mean(y):
     return np.clip(pad.reshape(gh, MASK_CELL, gw, MASK_CELL).mean(axis=(1, 3)), 0, 255).astype(np.uint8)
 
 
+def _row_fraction(mask, rows):
+    """위험 픽셀 마스크 → 격자 행(MASK_CELL 픽셀 높이)마다 위험 픽셀 비율 (0~255 바이트, 길이 rows)."""
+    if mask is None or not mask.any():
+        return bytes(rows)
+    per_row = mask.mean(axis=1)                                          # 픽셀 행마다 비율
+    pad = np.pad(per_row, (0, rows * MASK_CELL - len(per_row)), mode="edge")[:rows * MASK_CELL]
+    return np.clip(pad.reshape(rows, MASK_CELL).mean(axis=1) * 255, 0, 255).round().astype(np.uint8).tobytes()
+
+
 def _unpack_mask(b64, shape):
     if not b64:
         return np.zeros(shape, bool)
@@ -136,6 +145,8 @@ class Job:
         self.mask_shape = None    # 격자 (세로, 가로) 칸 수
         self.mask_size = None     # 분석 해상도 (세로, 가로) 픽셀 — 격자 한 칸 = MASK_CELL 픽셀
         self.ygrid = []           # 프레임별 휘도 칸 평균 격자 — 깜빡임 원인 추정용
+        self.bright = []          # 프레임별 화면 세로 위치(격자 행)마다 평균 휘도(cd, uint8) — 밝기 지도용
+        self.flash = []           # 프레임별 격자 행마다 위험 픽셀 비율(0~255) [휘도 행들 + 적색 행들] — 밝기 지도 위 깜빡임 표시
         self.total = 0
         self.stop = False
         self.done = False
@@ -171,7 +182,13 @@ class Job:
 
     def _on_masks(self, i, lum, red, y=None):
         if y is not None:
-            self.ygrid.append(_grid_mean(y))
+            g = _grid_mean(y)
+            rows = g.shape[0]
+            fl = _row_fraction(lum, rows) + _row_fraction(red, rows)
+            with self.lock:
+                self.ygrid.append(g)
+                self.bright.append(g.mean(axis=1).round().astype(np.uint8).tobytes())
+                self.flash.append(fl)
         if lum is None:
             return
         if self.mask_shape is None:
@@ -367,6 +384,9 @@ async def job_events(job_id: str):
             while True:
                 with job.lock:
                     rows, total, finished = job.rows[sent:], job.total, job.done
+                    bright = b"".join(job.bright[sent:sent + len(rows)])
+                    flash = b"".join(job.flash[sent:sent + len(rows)])
+                    bright_rows = len(job.bright[0]) if job.bright else 0
                 if job.stage == "download" and int(job.dl_pct) != last_pct:
                     last_pct = int(job.dl_pct)
                     yield ev("download", {"pct": last_pct})
@@ -375,7 +395,9 @@ async def job_events(job_id: str):
                     yield ev("video", {"name": job.name, "src": f"/api/jobs/{job_id}/video"})
                 if rows:
                     sent += len(rows)
-                    yield ev("frames", {"total": total, "rows": rows})
+                    yield ev("frames", {"total": total, "rows": rows, "brightRows": bright_rows,
+                                        "bright": base64.b64encode(bright).decode("ascii"),
+                                        "flash": base64.b64encode(flash).decode("ascii")})
                 if finished and sent >= len(job.rows):
                     if job.result is not None:
                         yield ev("done", job.result)

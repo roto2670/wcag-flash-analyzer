@@ -19,6 +19,7 @@ const el = {
   framePrev: $("btn-frame-prev"), frameNext: $("btn-frame-next"), speed: $("speed"), loop: $("btn-loop"),
   zoomIn: $("btn-zoom-in"), zoomOut: $("btn-zoom-out"), zoomReset: $("btn-zoom-reset"), zoomRange: $("zoom-range"),
   btnReport: $("btn-report"), overlay: $("overlay"), area: $("btn-area"),
+  map: $("map"), detailEmpty: $("detail-empty"),
 };
 const thumbImgs = [0, 1, 2].map((i) => $(`th-${i}`));
 const thumbCaps = [0, 1, 2].map((i) => $(`tc-${i}`));
@@ -34,6 +35,9 @@ const S = {
   view: null,                 // 그래프가 보여주는 시간 범위 [시작, 끝] (null = 전체)
   loop: false,                // 선택한 구간 반복 재생
   masks: null,                // 프레임별 깜빡이는 영역 격자 (/api/jobs/{id}/masks)
+  bright: new Uint8Array(0),  // 밝기 지도: 프레임마다 화면 세로 위치(brightRows칸)별 평균 휘도(cd), 이어 붙임
+  brightRows: 0,
+  flash: new Uint8Array(0),   // 프레임마다 [휘도 위험 픽셀 비율 brightRows칸, 적색 brightRows칸] (0~255)
   showArea: true,
 };
 
@@ -137,6 +141,7 @@ function setPhase(phase) {
   el.overview.hidden = phase !== "done";
   el.btnReport.hidden = phase !== "done";
   el.detail.hidden = true;
+  el.detailEmpty.hidden = false;
   updateLoopButton();
 }
 function setVerdict(text, cls) { el.verdict.textContent = text; el.verdict.className = `verdict ${cls || ""}`; }
@@ -149,6 +154,10 @@ function start(src) {
   S.masks = null;
   maskCache.clear();
   drawOverlay();
+  S.bright = new Uint8Array(0);
+  S.flash = new Uint8Array(0);
+  S.brightRows = 0;
+  mapCache = null;
   setPhase("running");
   setVerdict(src.url ? "다운로드 중" : "업로드 중", "running");
   el.line.textContent = src.url ? "YouTube 영상을 내려받고 있어요." : "영상을 분석 서버로 보내고 있어요.";
@@ -202,6 +211,7 @@ function listen() {
   es.addEventListener("frames", (e) => {
     const d = JSON.parse(e.data);
     for (const [t, lr, rr, lc, rc] of d.rows) { S.t.push(t); S.lr.push(lr); S.rr.push(rr); S.lc.push(lc); S.rc.push(rc); }
+    if (d.bright) appendBright(d.bright, d.flash, d.brightRows);
     S.total = d.total;
     const n = S.t.length;
     if (!S.dt && n > 1) S.dt = S.t[n - 1] / (n - 1);
@@ -253,12 +263,17 @@ function finish(r) {
   const fails = r.segments.filter((g) => g.kind === "FAIL");
   const warns = r.segments.filter((g) => g.kind === "WARN");
   setVerdict(r.verdict, r.verdict === "PASS" ? "pass" : "fail");
-  if (r.verdict === "FAIL") {
-    el.line.textContent = warns.length ? `FAIL 구간 ${fails.length}개, 경고 구간 ${warns.length}개가 있어요.` : `FAIL 구간 ${fails.length}개가 있어요.`;
+  // 한 문장 판정: 몇 개가 아니라 '언제'를 먼저
+  const earliest = fails.slice().sort((a, b) => a.start - b.start)[0];
+  if (r.verdict === "FAIL" && earliest) {
+    el.line.textContent = fails.length > 1
+      ? `${fmt(earliest.start)} 등 ${fails.length}곳에서 기준을 넘는 깜빡임이 있어요.`
+      : `${fmt(earliest.start)}에 기준을 넘는 깜빡임이 있어요.`;
   } else {
-    el.line.textContent = warns.length ? `기준을 넘는 깜빡임은 없어요. 경고 구간 ${warns.length}개는 참고용이에요.` : "기준을 넘는 깜빡임이 없어요.";
+    el.line.textContent = "기준을 넘는 깜빡임이 없어요.";
   }
-  el.sub.textContent = [                                    // 최고 위험도는 아래 요약 지표에 있다
+  el.sub.textContent = [                                    // 최고 위험도는 옆 요약 지표에 있다
+    warns.length ? `경고 구간 ${warns.length}개(판정 영향 없음)` : null,
     `영상 길이 ${fmt(S.duration, 0)}`,
     `${r.fps.toFixed(2).replace(/\.?0+$/, "")}fps, ${r.frames}프레임`,
   ].filter(Boolean).join(", ");
@@ -357,8 +372,9 @@ function gauge(label, value, frac, mark, over, note) {
   return g;
 }
 function renderDetail(g) {
-  if (!g || S.phase !== "done") { el.detail.hidden = true; return; }
+  if (!g || S.phase !== "done") { el.detail.hidden = true; el.detailEmpty.hidden = false; return; }
   el.detail.hidden = false;
+  el.detailEmpty.hidden = true;
   el.dKind.textContent = g.kind === "FAIL" ? "FAIL" : "경고";
   el.dKind.className = `tag ${g.kind === "FAIL" ? "fail" : "warn"}`;
   el.dRange.textContent = `${fmt(g.start)} ~ ${fmt(g.end)}`;
@@ -622,18 +638,24 @@ let raf = 0;
 function tick() {
   enforceLoop();
   if (S.view && !S.loop) ensureVisible(playhead());        // 재생 중 화면 밖으로 나가면 따라간다
-  showReadout(playhead()); drawStrip(); drawChart(); drawOverlay();
+  showReadout(playhead()); drawMap(); drawStrip(); drawChart(); drawOverlay();
   raf = el.video.paused ? 0 : requestAnimationFrame(tick);
 }
 el.video.addEventListener("play", () => { if (!raf) raf = requestAnimationFrame(tick); });
 el.video.addEventListener("seeked", () => { showReadout(playhead()); redraw(); });
 el.video.addEventListener("timeupdate", () => { if (!raf) { showReadout(playhead()); redraw(); } });
 
-function canvasX(canvas, e) { const r = canvas.getBoundingClientRect(); return ((e.clientX - r.left) / r.width) * xMax(); }
+function canvasX(canvas, e) {                              // 파형 위 마우스 위치 → 시간 (왼쪽 여백 STRIP_L 제외)
+  const r = canvas.getBoundingClientRect();
+  return Math.max(0, ((e.clientX - r.left - STRIP_L) / Math.max(1, r.width - STRIP_L)) * xMax());
+}
 let scrubbing = false;
 el.strip.addEventListener("pointerdown", (e) => { if (!S.t.length) return; scrubbing = true; el.strip.setPointerCapture(e.pointerId); seekTo(canvasX(el.strip, e)); });
 el.strip.addEventListener("pointermove", (e) => { if (scrubbing) seekTo(canvasX(el.strip, e)); });
 el.strip.addEventListener("pointerup", () => { scrubbing = false; });
+el.map.addEventListener("pointerdown", (e) => { if (!S.t.length) return; scrubbing = true; el.map.setPointerCapture(e.pointerId); seekTo(canvasX(el.map, e)); });
+el.map.addEventListener("pointermove", (e) => { if (scrubbing) seekTo(canvasX(el.map, e)); });
+el.map.addEventListener("pointerup", () => { scrubbing = false; });
 // ── 그래프 확대 · 이동 ──
 const CHART_L = 34, CHART_B = 22, CHART_T = 6;            // 그래프 여백 (왼쪽 눈금, 아래 눈금, 위)
 const MIN_SPAN = 0.5;                                      // 가장 많이 확대했을 때 보이는 시간 (초)
@@ -706,7 +728,7 @@ el.chart.addEventListener("pointerup", (e) => {
 // ── 그리기 ──
 let pending = false;
 function scheduleRedraw() { if (!pending) { pending = true; requestAnimationFrame(() => { pending = false; redraw(); }); } }
-function redraw() { drawStrip(); drawChart(); drawOverlay(); }
+function redraw() { drawMap(); drawStrip(); drawChart(); drawOverlay(); }
 window.addEventListener("resize", scheduleRedraw);
 
 function setup(canvas, size) {                             // size = {w, h}: 화면에 없는 캔버스(보고서 이미지)용
@@ -722,50 +744,156 @@ function setup(canvas, size) {                             // size = {w, h}: 화
   return { ctx, W, H };
 }
 
-const C = { fail: "#d7263d", warn: "#e39a0b", ink: "#17202a", muted: "#5f6b78", line: "#d3d9e0", lum: "#2f3e4f", ext: "#3b82c4" };
+// 그리기 색: 화면은 어두운 테마, 보고서 이미지(opt.still)는 인쇄용 밝은 테마
+const DARK = { fail: "#ff4d5e", warn: "#f5a524", ink: "#e6ebf0", muted: "#8b98a7", grid: "#232d39", lum: "#d5dee8", ext: "#5aa9ff",
+  bg: null, failZone: "rgba(255, 77, 94, 0.045)", select: "rgba(230, 235, 240, 0.08)", idle: "#2b3643", activity: "rgba(213, 222, 232, 0.16)" };
+const LIGHT = { fail: "#d7263d", warn: "#e39a0b", ink: "#17202a", muted: "#5f6b78", grid: "#eef1f4", lum: "#2f3e4f", ext: "#3b82c4",
+  bg: "#ffffff", failZone: "#fdf2f4", select: "rgba(23, 32, 42, 0.08)", idle: "#d3d9e0", activity: "rgba(47, 62, 79, 0.12)" };
+const STRIP_L = 34;                                          // 파형도 그래프와 같은 왼쪽 여백 — 두 시간축이 세로로 맞게
 
-// 위험도 띠: 픽셀 열마다 그 시간 범위의 최고 위험도를 색으로 (경고 = 호박색 농도, FAIL = 빨강)
+// 위험도 파형: 픽셀 열마다 그 시간 범위의 최고 위험도를 위아래 대칭 막대로 (높이 = √(위험도/3.4)).
+// 빨강 = FAIL, 호박색 = 경고, 옅은 회색 = 깜빡임 활동(1초 전환 수). 점선 = FAIL 기준 0.5 높이.
 // opt.still: 보고서용 — 재생 위치·선택·확대 범위 표시 없이, opt.warn으로 경고 표시 여부
 function drawStrip(target = el.strip, opt = {}) {
   const c = setup(target, opt.size);
   if (!c) return;
   const { ctx, W, H } = c;
-  const X = xMax();
-  ctx.fillStyle = "#f3f5f7"; ctx.fillRect(0, 0, W, H);
+  const P = opt.still ? LIGHT : DARK;
+  const X = xMax(), L = STRIP_L, pw = W - L, mid = H / 2, half = H / 2 - 4;
+  const sx = (t) => L + (t / X) * pw;
+  if (P.bg) { ctx.fillStyle = P.bg; ctx.fillRect(0, 0, W, H); }
+  const amp = (r) => half * Math.sqrt(Math.min(r, CFG.risk_max) / CFG.risk_max);
+  // 기준선(0.5)과 가운데 축
+  ctx.strokeStyle = P.fail; ctx.globalAlpha = 0.45; ctx.setLineDash([3, 4]); ctx.lineWidth = 1;
+  for (const y of [mid - amp(CFG.risk_fail), mid + amp(CFG.risk_fail)]) { ctx.beginPath(); ctx.moveTo(L, Math.round(y) + 0.5); ctx.lineTo(W, Math.round(y) + 0.5); ctx.stroke(); }
+  ctx.setLineDash([]); ctx.globalAlpha = 1;
+  ctx.fillStyle = P.idle; ctx.fillRect(L, Math.round(mid), pw, 1);
+  ctx.fillStyle = P.muted; ctx.font = "11px " + getComputedStyle(document.body).fontFamily; ctx.textAlign = "right"; ctx.textBaseline = "middle";
+  ctx.fillText("0.5", L - 6, mid - amp(CFG.risk_fail));
+
   const n = S.t.length;
   if (n) {
-    const analyzedW = Math.min(W, ((S.t[n - 1] + S.dt) / X) * W);
-    ctx.fillStyle = "#e3e8ed"; ctx.fillRect(0, 0, analyzedW, H);
-    const col = new Float32Array(Math.ceil(W));
+    const cols = Math.ceil(pw);
+    const risk = new Float32Array(cols), act = new Float32Array(cols);
     for (let i = 0; i < n; i++) {
-      const x0 = Math.floor((S.t[i] / X) * W), x1 = Math.max(x0, Math.floor(((S.t[i] + S.dt) / X) * W) - 1);
-      const r = Math.max(S.lr[i], S.rr[i]);
-      for (let x = x0; x <= x1 && x < col.length; x++) if (r > col[x]) col[x] = r;
+      const x0 = Math.floor((S.t[i] / X) * pw), x1 = Math.max(x0, Math.floor(((S.t[i] + S.dt) / X) * pw) - 1);
+      const r = Math.max(S.lr[i], S.rr[i]), a = Math.max(S.lc[i] || 0, S.rc[i] || 0);
+      for (let x = x0; x <= x1 && x < cols; x++) { if (r > risk[x]) risk[x] = r; if (a > act[x]) act[x] = a; }
     }
     const showWarn = opt.still ? opt.warn : el.showWarn.checked || S.phase !== "done";
-    for (let x = 0; x < col.length; x++) {
-      const r = col[x];
-      if (r >= CFG.risk_fail) { ctx.fillStyle = C.fail; ctx.fillRect(x, 0, 1, H); }
-      else if (r > 0 && showWarn) { ctx.globalAlpha = 0.3 + Math.min(1, r / 0.4) * 0.55; ctx.fillStyle = C.warn; ctx.fillRect(x, 6, 1, H - 12); ctx.globalAlpha = 1; }
+    ctx.fillStyle = P.activity;                              // 깜빡임 활동: 1초 전환 14회 = 기준선 높이의 두 배까지
+    for (let x = 0; x < cols; x++) if (act[x] > 0) { const h = amp(CFG.risk_fail) * Math.min(2, act[x] / CFG.fail_transitions); ctx.fillRect(L + x, mid - h, 1, h * 2); }
+    for (let x = 0; x < cols; x++) {
+      const r = risk[x];
+      if (r <= 0 || (r < CFG.risk_fail && !showWarn)) continue;
+      ctx.fillStyle = r >= CFG.risk_fail ? P.fail : P.warn;
+      const h = Math.max(2, amp(r));
+      ctx.fillRect(L + x, mid - h, 1, h * 2);
     }
   }
   if (opt.still) return;
   if (S.view) {                                            // 그래프가 확대해서 보고 있는 범위
-    const a = (S.view[0] / X) * W, b = (S.view[1] / X) * W;
-    ctx.fillStyle = "rgba(255, 255, 255, 0.55)";
-    ctx.fillRect(0, 0, a, H); ctx.fillRect(b, 0, W - b, H);
-    ctx.strokeStyle = "rgba(23, 32, 42, 0.45)"; ctx.lineWidth = 1; ctx.setLineDash([3, 3]);
+    const a = sx(S.view[0]), b = sx(S.view[1]);
+    ctx.fillStyle = "rgba(18, 24, 32, 0.6)";
+    ctx.fillRect(L, 0, a - L, H); ctx.fillRect(b, 0, W - b, H);
+    ctx.strokeStyle = "rgba(230, 235, 240, 0.5)"; ctx.lineWidth = 1; ctx.setLineDash([3, 3]);
     ctx.strokeRect(a + 0.5, 0.5, Math.max(2, b - a - 1), H - 1); ctx.setLineDash([]);
   }
   const g = S.visible[S.current];
   if (g && S.phase === "done") {
-    const a = (g.start / X) * W, b = ((g.end + S.dt) / X) * W;
-    ctx.strokeStyle = C.ink; ctx.lineWidth = 2; ctx.strokeRect(a - 1, 1, Math.max(3, b - a + 2), H - 2);
+    const a = sx(g.start), b = sx(g.end + S.dt);
+    ctx.strokeStyle = P.ink; ctx.lineWidth = 1.5; ctx.strokeRect(a - 2, 1, Math.max(4, b - a + 4), H - 2);
   }
   if (n || el.video.duration) {
-    const px = (playhead() / X) * W;
-    ctx.fillStyle = C.ink; ctx.fillRect(Math.round(px) - 1, 0, 2, H);
-    ctx.beginPath(); ctx.moveTo(px - 5, 0); ctx.lineTo(px + 5, 0); ctx.lineTo(px, 6); ctx.fill();
+    const x = sx(playhead());
+    ctx.fillStyle = P.ink; ctx.fillRect(Math.round(x) - 1, 0, 2, H);
+    ctx.beginPath(); ctx.moveTo(x - 5, 0); ctx.lineTo(x + 5, 0); ctx.lineTo(x, 6); ctx.fill();
+  }
+}
+
+// ── 밝기 지도: 가로 = 시간, 세로 = 화면 위→아래, 밝기 = 그 순간 그 높이의 평균 밝기 ──
+// 프레임마다 화면을 세로 한 줄로 압축해 이어 붙인 그림. 깜빡임은 밝고 어두운 줄무늬, 장면 전환은 경계선으로 보인다.
+let mapCache = null;                                         // { n, canvas } — 프레임 수가 그대로면 다시 만들지 않는다
+function b64bytes(b64) {
+  const raw = atob(b64 || "");
+  const out = new Uint8Array(raw.length);
+  for (let i = 0; i < raw.length; i++) out[i] = raw.charCodeAt(i);
+  return out;
+}
+function concatBytes(a, b) { const all = new Uint8Array(a.length + b.length); all.set(a); all.set(b, a.length); return all; }
+function appendBright(brightB64, flashB64, rows) {
+  S.bright = concatBytes(S.bright, b64bytes(brightB64));
+  S.flash = concatBytes(S.flash, b64bytes(flashB64));
+  S.brightRows = rows;
+}
+// 회색 바탕 = 밝기(영상마다 2~98% 범위로 늘려서 밝은 영상도 구분되게, 최대 190으로 눌러 색 표시가 돋보이게)
+// 색 = 그 높이에서 깜빡임 위험 픽셀이 있는 정도: 노랑 = 휘도, 청록 = 적색 (영상 위 '깜빡이는 영역'과 같은 색)
+function mapImage() {
+  const rows = S.brightRows, n = rows ? Math.floor(S.bright.length / rows) : 0;
+  if (!n) return null;
+  if (mapCache && mapCache.n === n) return mapCache;
+  const hist = new Uint32Array(256);
+  for (let i = 0; i < n * rows; i++) hist[S.bright[i]]++;
+  const pick = (q) => { let acc = 0; for (let v = 0; v < 256; v++) { acc += hist[v]; if (acc >= q * n * rows) return v; } return 255; };
+  const lo = pick(0.02), hi = Math.max(lo + 8, pick(0.98));
+  const lut = new Uint8ClampedArray(256);
+  for (let v = 0; v < 256; v++) lut[v] = 18 + 172 * Math.min(1, Math.max(0, (v - lo) / (hi - lo)));
+  const c = document.createElement("canvas");
+  c.width = n; c.height = rows;
+  const ctx = c.getContext("2d");
+  const img = ctx.createImageData(n, rows);
+  const hasFlash = S.flash.length >= n * rows * 2;
+  for (let f = 0; f < n; f++) {
+    for (let r = 0; r < rows; r++) {
+      const g = lut[S.bright[f * rows + r]], o = (r * n + f) * 4;
+      let R = g, G = g, B = g;
+      if (hasFlash) {
+        const fl = S.flash[f * rows * 2 + r] / 255, fr = S.flash[f * rows * 2 + rows + r] / 255;
+        const al = Math.min(1, Math.sqrt(fl) * 1.4), ar = Math.min(1, Math.sqrt(fr) * 1.4);
+        if (al > 0) { R += (255 - R) * al; G += (208 - G) * al; B += (40 - B) * al; }
+        if (ar > 0) { R += (40 - R) * ar; G += (220 - G) * ar; B += (230 - B) * ar; }
+      }
+      img.data[o] = R; img.data[o + 1] = G; img.data[o + 2] = B; img.data[o + 3] = 255;
+    }
+  }
+  ctx.putImageData(img, 0, 0);
+  mapCache = { n, canvas: c };
+  return mapCache;
+}
+function drawMap(target = el.map, opt = {}) {
+  const c = setup(target, opt.size);
+  if (!c) return;
+  const { ctx, W, H } = c;
+  const P = opt.still ? LIGHT : DARK;
+  const X = xMax(), L = STRIP_L, pw = W - L, top = 10, mh = H - top;
+  const sx = (t) => L + (t / X) * pw;
+  if (P.bg) { ctx.fillStyle = P.bg; ctx.fillRect(0, 0, W, H); }
+  ctx.fillStyle = opt.still ? "#e3e8ed" : "#0b1016";
+  ctx.fillRect(L, top, pw, mh);
+  ctx.fillStyle = P.muted; ctx.font = "11px " + getComputedStyle(document.body).fontFamily; ctx.textAlign = "right";
+  ctx.textBaseline = "top"; ctx.fillText("위", L - 6, top);
+  ctx.textBaseline = "bottom"; ctx.fillText("아래", L - 6, H);
+  const m = mapImage();
+  if (m) {
+    ctx.imageSmoothingEnabled = true;
+    ctx.drawImage(m.canvas, 0, 0, m.n, m.canvas.height, L, top, Math.max(1, Math.min(pw, sx(m.n * (S.dt || 1 / 30)) - L)), mh);
+  }
+  // 문제 구간 표식: 위쪽 가장자리에 색 막대(지도 자체는 가리지 않는다), 선택한 구간은 전체 높이 괄호
+  const segs = opt.still ? S.segments.filter((g) => g.kind === "FAIL" || opt.warn) : S.visible;
+  for (const g of segs) {
+    const a = sx(g.start), b = Math.max(a + 3, sx(g.end + S.dt));
+    ctx.fillStyle = g.kind === "FAIL" ? P.fail : P.warn;
+    ctx.fillRect(a, 0, b - a, top - 3);
+  }
+  if (opt.still) return;
+  const g = S.visible[S.current];
+  if (g && S.phase === "done") {
+    const a = sx(g.start), b = Math.max(a + 3, sx(g.end + S.dt));
+    ctx.strokeStyle = P.ink; ctx.lineWidth = 1.5; ctx.strokeRect(a - 2, 1, b - a + 4, H - 2);
+  }
+  if (S.t.length || el.video.duration) {
+    const x = sx(playhead());
+    ctx.fillStyle = P.ink; ctx.fillRect(Math.round(x) - 1, top, 2, mh);
   }
 }
 
@@ -789,14 +917,15 @@ function drawChart(target = el.chart, opt = {}) {
   const px = (t) => L + ((t - X0) / (X1 - X0)) * pw;
   const py = (v) => T + ph - (Math.min(v, ymax) / ymax) * ph;
 
-  ctx.fillStyle = "#fdf2f4"; ctx.fillRect(L, T, pw, py(CFG.pass_line) - T);
+  const P = opt.still ? LIGHT : DARK;
+  if (P.bg) { ctx.fillStyle = P.bg; ctx.fillRect(0, 0, W, H); }
+  ctx.fillStyle = P.failZone; ctx.fillRect(L, T, pw, py(CFG.pass_line) - T);
   ctx.font = "12px " + getComputedStyle(document.body).fontFamily; ctx.textBaseline = "middle";
-  if (opt.still) { ctx.fillStyle = "#fff"; ctx.fillRect(0, 0, W, H); ctx.fillStyle = "#fdf2f4"; ctx.fillRect(L, T, pw, py(CFG.pass_line) - T); }
 
   // 세로축 눈금
-  ctx.fillStyle = C.muted; ctx.textAlign = "right";
+  ctx.fillStyle = P.muted; ctx.textAlign = "right";
   const yt = [0, 0.5, 1, 2, 3];
-  ctx.strokeStyle = "#eef1f4"; ctx.lineWidth = 1;
+  ctx.strokeStyle = P.grid; ctx.lineWidth = 1;
   for (const v of yt) {
     if (v > ymax) continue;
     const y = Math.round(py(v)) + 0.5;
@@ -813,8 +942,8 @@ function drawChart(target = el.chart, opt = {}) {
   }
   // FAIL 기준선
   const yl = Math.round(py(CFG.pass_line)) + 0.5;
-  ctx.strokeStyle = C.fail; ctx.setLineDash([6, 4]); ctx.beginPath(); ctx.moveTo(L, yl); ctx.lineTo(W, yl); ctx.stroke(); ctx.setLineDash([]);
-  ctx.fillStyle = C.fail; ctx.textAlign = "right"; ctx.textBaseline = "bottom";
+  ctx.strokeStyle = P.fail; ctx.setLineDash([6, 4]); ctx.beginPath(); ctx.moveTo(L, yl); ctx.lineTo(W, yl); ctx.stroke(); ctx.setLineDash([]);
+  ctx.fillStyle = P.fail; ctx.textAlign = "right"; ctx.textBaseline = "bottom";
   ctx.fillText("FAIL 기준 0.5", W - 6, yl - 3);
 
   ctx.save();                                               // 그래프 영역 밖(눈금 자리)으로 선이 나가지 않게
@@ -822,21 +951,21 @@ function drawChart(target = el.chart, opt = {}) {
   // 선택한 문제 구간
   const g = opt.still ? null : S.visible[S.current];
   if (g && S.phase === "done") {
-    ctx.fillStyle = "rgba(23, 32, 42, 0.08)";
+    ctx.fillStyle = P.select;
     ctx.fillRect(px(g.start), T, Math.max(2, px(g.end + S.dt) - px(g.start)), ph);
   }
 
   const k = CFG.risk_fail / CFG.fail_transitions;
   const on = (s) => opt.still || !S.hidden.has(s);          // 보고서에는 선을 모두 그린다
-  if (on("lc")) series(ctx, S.lc, (v) => v * k, C.lum, 1, null, px, py, 0.55, range);
-  if (on("rc")) series(ctx, S.rc, (v) => v * k, C.fail, 1, null, px, py, 0.55, range);
-  if (on("ext") && S.ext) series(ctx, S.ext, (v) => (v >= 0.8 ? v * CFG.bands[0] : 0), C.ext, 2, null, px, py, 1, range);
-  if (on("lr")) series(ctx, S.lr, (v) => Math.min(v, CFG.risk_max), C.lum, 2.5, [1, 4], px, py, 1, range);
-  if (on("rr")) series(ctx, S.rr, (v) => Math.min(v, CFG.risk_max), C.fail, 2.5, [1, 4], px, py, 1, range);
+  if (on("lc")) series(ctx, S.lc, (v) => v * k, P.lum, 1, null, px, py, 0.45, range);
+  if (on("rc")) series(ctx, S.rc, (v) => v * k, P.fail, 1, null, px, py, 0.45, range);
+  if (on("ext") && S.ext) series(ctx, S.ext, (v) => (v >= 0.8 ? v * CFG.bands[0] : 0), P.ext, 2, null, px, py, 1, range);
+  if (on("lr")) series(ctx, S.lr, (v) => Math.min(v, CFG.risk_max), P.lum, 2.5, [1, 4], px, py, 1, range);
+  if (on("rr")) series(ctx, S.rr, (v) => Math.min(v, CFG.risk_max), P.fail, 2.5, [1, 4], px, py, 1, range);
 
   if (!opt.still && (S.t.length || el.video.duration)) {
     const x = Math.round(px(playhead())) + 0.5;
-    ctx.strokeStyle = C.ink; ctx.lineWidth = 1.5; ctx.beginPath(); ctx.moveTo(x, T); ctx.lineTo(x, T + ph); ctx.stroke();
+    ctx.strokeStyle = P.ink; ctx.lineWidth = 1.5; ctx.beginPath(); ctx.moveTo(x, T); ctx.lineTo(x, T + ph); ctx.stroke();
   }
   ctx.restore();
 }
@@ -929,8 +1058,10 @@ async function buildReport() {
       영상 시간 중 PASS ${pctText(Math.max(0, 1 - (o.fail_sec + o.warn_sec) / d))}, 경고 ${pctText(o.warn_sec / d)}, FAIL ${pctText(o.fail_sec / d)}.</p>
 
     <h2>위험도 타임라인</h2>
-    <figure class="rp-fig"><img alt="위험도 띠" src="${reportImage(drawStrip, 1000, 36, { warn: withWarn })}">
-      <figcaption>영상 전체. 빨강은 FAIL, 호박색은 경고${withWarn ? "" : "(이 보고서에서는 숨김)"}이에요.</figcaption></figure>
+    <figure class="rp-fig"><img alt="밝기 지도" src="${reportImage(drawMap, 1000, 150, { warn: withWarn })}">
+      <figcaption>깜빡임 지도: 가로는 시간, 세로는 화면 위에서 아래예요. 회색은 그 높이의 평균 밝기(장면 전환은 세로 경계선으로 보여요), 노랑은 휘도 깜빡임, 청록은 적색 깜빡임이 일어난 위치예요. 위쪽 색 막대가 문제 구간이에요.</figcaption></figure>
+    <figure class="rp-fig"><img alt="위험도 띠" src="${reportImage(drawStrip, 1000, 90, { warn: withWarn })}">
+      <figcaption>영상 전체의 위험도 파형. 막대가 클수록 위험하고, 빨강은 FAIL, 호박색은 경고${withWarn ? "" : "(이 보고서에서는 숨김)"}, 옅은 회색은 깜빡임 활동이에요. 점선이 FAIL 기준 0.5 높이예요.</figcaption></figure>
     <figure class="rp-fig"><img alt="위험도 그래프" src="${reportImage(drawChart, 1000, 280)}">
       <figcaption>점선은 위험도(진한 회색 휘도, 빨강 적색), 실선은 1초 전환 수(7회가 위험도 0.5 높이), 파란 선은 지속 깜빡임.
         빨간 점선이 FAIL 기준 0.5예요. 세로축 0~3.5.</figcaption></figure>
