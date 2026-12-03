@@ -35,6 +35,25 @@ YT_FORMAT = "bv[height<=720][vcodec^=avc]/bv[height<=720]/bv[height<=1080][vcode
 MASK_CELL = 4             # 깜빡이는 영역 표시: 분석 해상도(가로 288)를 4×4 칸 격자로 줄여 보낸다
 
 
+CAUSE_DELTA = 20          # 원인 추정: '크게 바뀐' 밝기 변화(cd/m²) — 계산식의 9프레임 변동폭 문턱과 같은 값
+CAUSE_LAGS = range(2, 7)  # 원인 추정: 2~6프레임 전 상태로 돌아가면 '점멸'(켜짐-꺼짐 반복)로 본다
+
+
+def _grid_mean(y):
+    """휘도(cd, 분석 해상도) → MASK_CELL 칸 평균 격자 (uint8). 원인 추정에만 쓰는 가벼운 사본."""
+    h, w = y.shape
+    gh, gw = -(-h // MASK_CELL), -(-w // MASK_CELL)
+    pad = np.pad(y.astype(np.float32), ((0, gh * MASK_CELL - h), (0, gw * MASK_CELL - w)), mode="edge")
+    return np.clip(pad.reshape(gh, MASK_CELL, gw, MASK_CELL).mean(axis=(1, 3)), 0, 255).astype(np.uint8)
+
+
+def _unpack_mask(b64, shape):
+    if not b64:
+        return np.zeros(shape, bool)
+    bits = np.unpackbits(np.frombuffer(base64.b64decode(b64), np.uint8))
+    return bits[: shape[0] * shape[1]].reshape(shape).astype(bool)
+
+
 def _pack_mask(m):
     """위험 픽셀(bool, 분석 해상도) → 4×4 칸마다 하나라도 있으면 1인 격자를 비트로 묶은 base64. 없으면 ''."""
     if m is None or not m.any():
@@ -116,6 +135,7 @@ class Job:
         self.masks = {}           # 프레임 번호 → [휘도, 적색] 위험 픽셀 격자 (위험 픽셀이 있는 프레임만)
         self.mask_shape = None    # 격자 (세로, 가로) 칸 수
         self.mask_size = None     # 분석 해상도 (세로, 가로) 픽셀 — 격자 한 칸 = MASK_CELL 픽셀
+        self.ygrid = []           # 프레임별 휘도 칸 평균 격자 — 깜빡임 원인 추정용
         self.total = 0
         self.stop = False
         self.done = False
@@ -149,7 +169,9 @@ class Job:
             raise RuntimeError("내려받은 파일을 찾을 수 없습니다")
         self.path = max(files, key=os.path.getsize)
 
-    def _on_masks(self, i, lum, red):
+    def _on_masks(self, i, lum, red, y=None):
+        if y is not None:
+            self.ygrid.append(_grid_mean(y))
         if lum is None:
             return
         if self.mask_shape is None:
@@ -158,6 +180,41 @@ class Job:
         packed = [_pack_mask(lum), _pack_mask(red)]
         if packed[0] or packed[1]:
             self.masks[i] = packed
+
+    def _cause(self, seg, times, fps):
+        """구간의 깜빡임 원인 추정 (최고 위험 프레임까지 1초 동안, 칸 평균 휘도로).
+          red    — 적색 깜빡임 구간
+          cut    — 화면 전체 칸의 절반 이상이 한 프레임에 크게(>20 cd) 바뀐 순간(장면 전환)이 2번 이상.
+                   컷 한 번으로는 1초 전환 7회를 못 채워서, 한 번뿐이면 다른 원인과 함께 있는 것으로 본다.
+          repeat — 위험 칸(ROI)의 절반 이상이 크게 바뀐 뒤 2~6프레임 전 상태로 돌아가는 일이 3번 이상:
+                   같은 부분이 켜졌다 꺼짐, 회전하는 빛, 반복 무늬
+          move   — 그 밖: 움직이는 물체·빛·무늬가 지나가며 생긴 깜빡임
+        scope: 위험 칸이 화면 격자의 절반 이상이면 'full', 아니면 'part'.
+        실제 장면(test_vid 구간 프레임)과 대조해 정한 규칙이라 '추정'으로 표시한다."""
+        if not self.ygrid or self.mask_shape is None:
+            return {"cause": "red" if seg["channel"] == "red" else "move", "scope": "", "cuts": 0, "returns": 0}
+        idx = lambda t: int(np.clip(np.searchsorted(times, t - 1e-6), 0, len(self.ygrid) - 1))
+        i0, i1, ip = idx(seg["start"]), idx(seg["end"]), idx(seg["peak"])
+        k = 1 if seg["channel"] == "red" else 0
+        roi = np.zeros(self.mask_shape, bool)
+        for i in range(i0, i1 + 1):
+            if i in self.masks:
+                roi |= _unpack_mask(self.masks[i][k], self.mask_shape)
+        if not roi.any():
+            roi[:] = True
+        cuts = returns = 0
+        for i in range(max(1, ip - int(round(fps))), ip + 1):
+            y = self.ygrid[i].astype(np.int16)
+            changed = np.abs(y - self.ygrid[i - 1]) > CAUSE_DELTA
+            if changed.mean() > 0.5:
+                cuts += 1
+            if changed[roi].mean() > 0.5:
+                back = [(np.abs(y - self.ygrid[i - L])[roi] > CAUSE_DELTA).mean() for L in CAUSE_LAGS if i - L >= 0]
+                if back and min(back) < 0.25:
+                    returns += 1
+        cause = ("red" if seg["channel"] == "red" else "cut" if cuts >= 2
+                 else "repeat" if returns >= 3 else "move")
+        return {"cause": cause, "scope": "full" if roi.mean() >= 0.5 else "part", "cuts": cuts, "returns": returns}
 
     def _on_frame(self, d):
         row = [round(d["time"], 3), round(d["lum_risk"], 1), round(d["red_risk"], 1),
@@ -189,7 +246,8 @@ class Job:
                     "series": {"t": _r(m["times"]), "lr": _r(m["lum_risk"], 1), "rr": _r(m["red_risk"], 1),
                                "lc": [int(v) for v in m["lum_window_raw"]], "rc": [int(v) for v in m["red_window_raw"]],
                                "ext": _r(m["extended_series"])},
-                    "segments": _segments(m, dt),
+                    "segments": [dict(g, **self._cause(g, m["times"], float(s["effective_fps"])))
+                                 for g in _segments(m, dt)],
                     "overview": _overview(m, dt),
                 }
         except Exception as e:            # 영상을 못 여는 경우, 다운로드 실패 등 — 브라우저에 그대로 알린다

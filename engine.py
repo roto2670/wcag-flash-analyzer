@@ -256,11 +256,13 @@ class FlashEngine:
         self.prev = None
         self.sat_hist = []
         self.sat = None
+        self.Y = None             # 직전 update의 휘도(cd, 분석 해상도) — 깜빡임 원인 추정용
         self.n = 0
 
     def update(self, frame_bgr):
         LR, LG, LB = channels_cd(frame_bgr)
         Y = (13933 * LR + 46871 * LG + 4732 * LB) >> 16                   # 1절
+        self.Y = Y
         diff = LR - LG - LB
         r9 = np.maximum(0, 3 * np.rint(1.6 * diff / 3)).astype(np.int64)   # 11절 9프레임 적색 신호
         q3 = 3 * np.maximum(0, _trunc_div(410 * diff + 128, 768))          # 11절 전환용 적색 신호
@@ -447,8 +449,8 @@ def analyze_video(video_path, area_threshold=AREA_THRESHOLD,
         (time/processed/total/lum_area/red_area/sat_area/lum_window_count/
          lum_window_raw_count/lum_risk/red_window_count/red_risk)
     should_stop() -> bool: 매 프레임 전에 호출, True면 중단하고 None 반환
-    on_masks(프레임 번호, 휘도 위험 픽셀, 적색 위험 픽셀): 프레임마다 위험 픽셀(bool 배열, 분석 해상도) —
-        깜빡이는 영역 표시용. 처음 9프레임은 None. 넘기지 않으면 아무것도 하지 않는다.
+    on_masks(프레임 번호, 휘도 위험 픽셀, 적색 위험 픽셀, 휘도): 프레임마다 위험 픽셀(bool 배열, 분석 해상도,
+        처음 9프레임은 None)과 휘도(cd) — 깜빡이는 영역 표시·원인 추정용. 넘기지 않으면 아무것도 하지 않는다.
     """
     fps, total_frames, frames = open_video(video_path)
     effective_fps = fps / max(1, downsample)
@@ -494,7 +496,7 @@ def analyze_video(video_path, area_threshold=AREA_THRESHOLD,
 
         times.append(t)
         if on_masks is not None:
-            on_masks(processed, engine.lum.mask, engine.red.mask)
+            on_masks(processed, engine.lum.mask, engine.red.mask, engine.Y)
         processed += 1
 
         if on_frame is not None:

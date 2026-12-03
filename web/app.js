@@ -15,6 +15,7 @@ const el = {
   overview: $("overview"), mFail: $("m-fail"), mRisk: $("m-risk"), mFlash: $("m-flash"), mArea: $("m-area"),
   distBar: $("dist-bar"), distLegend: $("dist-legend"), flags: $("flags"),
   detail: $("detail"), dKind: $("d-kind"), dRange: $("d-range"), dMeta: $("d-meta"), thumbs: $("thumbs"), gauges: $("gauges"),
+  advice: $("advice"),
   framePrev: $("btn-frame-prev"), frameNext: $("btn-frame-next"), speed: $("speed"), loop: $("btn-loop"),
   zoomIn: $("btn-zoom-in"), zoomOut: $("btn-zoom-out"), zoomReset: $("btn-zoom-reset"), zoomRange: $("zoom-range"),
   btnReport: $("btn-report"), overlay: $("overlay"), area: $("btn-area"),
@@ -299,6 +300,49 @@ function renderOverview(r) {
   }
 }
 
+// ── 깜빡임 원인(추정)과 통과 조건 ──
+// 원인은 서버가 구간의 밝기 변화 패턴으로 추정한다(web.py Job._cause). 통과 조건은 계산식에서 나온다:
+// 1초 전환 6회 이하면 위험 픽셀이 생기지 않고, 위험 면적 25% 이하면 위험도 점수가 FAIL에 닿지 않는다.
+const CAUSES = {
+  cut: ["장면 전환형", "1초 안에 밝기가 크게 다른 장면으로 여러 번 바뀌어요. 장면을 더 오래 보여 주거나, 이어지는 장면끼리 밝기 차이를 줄이세요."],
+  repeat: ["반복 점멸형", "같은 부분이 밝아졌다 어두워지기를 반복해요(점멸, 회전하는 빛, 반복 무늬). 반복을 느리게 하거나, 밝기 차이를 줄이거나, 그 부분을 작게 하세요."],
+  move: ["움직임형", "밝거나 어두운 물체·빛·무늬가 빠르게 지나가며 깜빡임으로 잡혔어요. 움직임을 느리게 하거나, 배경과의 밝기 차이를 줄이거나, 화면에서 차지하는 크기를 줄이세요."],
+  red: ["적색 점멸형", "채도 높은 빨강이 깜빡여요. 빨강의 채도를 낮추거나, 깜빡임을 느리게 하세요."],
+};
+const causeName = (g) => (CAUSES[g.cause] || CAUSES.move)[0];
+function causeClues(g) {
+  const c = [g.scope === "full" ? "화면 전체" : g.scope === "part" ? "화면 일부" : null];
+  if (g.cuts) c.push(`장면 전환 ${g.cuts}번`);
+  if (g.returns) c.push(`되돌아가는 변화 ${g.returns}번`);
+  return c.filter(Boolean).join(", ");
+}
+function passSteps(g) {                                    // FAIL 구간: 하나만 만족해도 통과하는 조건
+  const ft = S.result.fail_transitions, area = S.result.overview.area_threshold;
+  const steps = [
+    `1초 깜빡임 ${(g.transitions / 2).toFixed(1)}회 → 3회 이하 (전환 ${g.transitions}회 → ${ft - 1}회 이하)`,
+    `깜빡임 면적 ${pctText(g.area)} → ${pctText(area)} 이하`,
+  ];
+  if (g.channel === "red") steps.push("빨강 비율 80% 미만 (빨강 채도 낮추기)");
+  return steps;
+}
+function renderAdvice(g) {
+  const [name, tip] = CAUSES[g.cause] || CAUSES.move;
+  const cause = document.createElement("section");
+  cause.innerHTML = `<h3></h3><p></p><p class="clue"></p>`;
+  cause.querySelector("h3").innerHTML = `원인 <small>(추정)</small>`;
+  cause.querySelector("h3").append(` ${name}`);
+  cause.querySelector("p").textContent = tip;
+  cause.querySelector(".clue").textContent = causeClues(g) ? `근거: ${causeClues(g)}` : "";
+  const fix = document.createElement("section");
+  if (g.kind === "FAIL") {
+    fix.innerHTML = `<h3>통과하려면 <small>하나만 만족해도 돼요</small></h3><ul></ul>`;
+    for (const step of passSteps(g)) { const li = document.createElement("li"); li.textContent = step; fix.querySelector("ul").appendChild(li); }
+  } else {
+    fix.innerHTML = `<h3>판정 영향 없음</h3><p>경고 구간은 FAIL 기준 미만이라 고치지 않아도 돼요. 다른 환경에서는 결과가 달라질 수 있으니 위험도 0.4 구간은 눈여겨보세요.</p>`;
+  }
+  el.advice.replaceChildren(cause, fix);
+}
+
 // ── 선택한 구간 상세 ──
 function gauge(label, value, frac, mark, over, note) {
   const g = document.createElement("div");
@@ -318,13 +362,14 @@ function renderDetail(g) {
   el.dKind.textContent = g.kind === "FAIL" ? "FAIL" : "경고";
   el.dKind.className = `tag ${g.kind === "FAIL" ? "fail" : "warn"}`;
   el.dRange.textContent = `${fmt(g.start)} ~ ${fmt(g.end)}`;
-  el.dMeta.textContent = `${g.duration.toFixed(2)}초, ${g.channel === "red" ? "적색" : "휘도"} 깜빡임`;
+  el.dMeta.textContent = `${g.duration.toFixed(2)}초, ${g.channel === "red" ? "적색" : "휘도"} 깜빡임, ${causeName(g)}(추정)`;
   const ft = S.result.fail_transitions, area = S.result.overview.area_threshold;
   el.gauges.replaceChildren(
     gauge("위험도", g.risk.toFixed(1), g.risk / CFG.risk_max, CFG.risk_fail / CFG.risk_max, g.risk >= CFG.risk_fail, `0.5 이상이면 FAIL`),
     gauge("1초 깜빡임", `${(g.transitions / 2).toFixed(1)}회`, g.transitions / 16, ft / 16, g.transitions >= ft, `전환 ${g.transitions}회, 3회 초과(전환 ${ft}회)면 위험`),
     gauge("깜빡임 면적", pctText(g.area), g.area, area, g.area > area, `시야 10° 범위 대비, ${pctText(area)} 넘으면 위험`),
   );
+  renderAdvice(g);
   const caps = [`시작 ${fmt(g.start)}`, `최고 위험 ${fmt(g.peak)}`, `끝 ${fmt(g.end)}`];
   thumbCaps.forEach((c, i) => { c.textContent = caps[i]; });
   loadThumbs(g);
@@ -398,7 +443,7 @@ function renderIssues() {
     const len = Math.max(S.dt, g.end - g.start + S.dt);
     b.innerHTML = `<span class="bar"></span>
       <span class="when"><b>${fmt(g.start)} ~ ${fmt(g.end)}</b>
-      <small>${g.kind === "FAIL" ? "FAIL" : "경고"}, ${g.channel === "red" ? "적색" : "휘도"} 깜빡임, ${len.toFixed(2)}초</small></span>
+      <small>${g.kind === "FAIL" ? "FAIL" : "경고"}, ${causeName(g)}, ${len.toFixed(2)}초</small></span>
       <span class="peak" title="구간 최고 위험도">${g.risk.toFixed(1)}</span>`;
     b.addEventListener("click", () => select(i, true));
     li.appendChild(b);
@@ -858,6 +903,10 @@ async function buildReport() {
         <div><dt>1초 깜빡임</dt><dd class="${g.transitions >= r.fail_transitions ? "over" : ""}">${(g.transitions / 2).toFixed(1)}회 <small>전환 ${g.transitions}회, 기준 3회 초과</small></dd></div>
         <div><dt>깜빡임 면적</dt><dd class="${g.area > o.area_threshold ? "over" : ""}">${pctText(g.area)} <small>기준 ${pctText(o.area_threshold)}</small></dd></div>
       </dl>
+      <div class="rp-advice">
+        <div><b>원인(추정): ${causeName(g)}</b>${esc((CAUSES[g.cause] || CAUSES.move)[1])}${causeClues(g) ? ` <small>근거: ${esc(causeClues(g))}</small>` : ""}</div>
+        <div>${g.kind === "FAIL" ? `<b>통과하려면 (하나만 만족해도 돼요)</b><ul>${passSteps(g).map((x) => `<li>${esc(x)}</li>`).join("")}</ul>` : "<b>판정 영향 없음</b>경고 구간은 FAIL 기준 미만이에요."}</div>
+      </div>
     </section>`;
 
   rp.page.innerHTML = `
