@@ -31,6 +31,10 @@ from engine import (AREA_THRESHOLD, CHART_BANDS, CHART_PASS_LINE, CHART_YMAX, FA
 
 WEB_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "web")
 # GUI(gui.py DownloadWorker)와 같은 형식: 720p 이하 영상만, H.264 우선 — 브라우저에서도 그대로 재생된다
+# 브라우저(크롬)가 바로 재생할 수 있는 조합. 그 밖(AVI, 무압축 녹화본 등)은 재생용 mp4를 따로 만든다.
+PLAYABLE_FORMATS = ("mp4", "mov", "webm", "matroska")
+PLAYABLE_CODECS = ("h264", "vp8", "vp9", "av1")
+PREVIEW_MAX_W = 1280          # 재생용 mp4 최대 가로 — 보기 전용이라 큰 녹화본은 줄여서 빨리 만든다
 YT_FORMAT = "bv[height<=720][vcodec^=avc]/bv[height<=720]/bv[height<=1080][vcodec^=avc]/bv/b"
 MASK_CELL = 4             # 깜빡이는 영역 표시: 분석 해상도(가로 288)를 4×4 칸 격자로 줄여 보낸다
 
@@ -54,6 +58,44 @@ def _row_fraction(mask, rows):
     per_row = mask.mean(axis=1)                                          # 픽셀 행마다 비율
     pad = np.pad(per_row, (0, rows * MASK_CELL - len(per_row)), mode="edge")[:rows * MASK_CELL]
     return np.clip(pad.reshape(rows, MASK_CELL).mean(axis=1) * 255, 0, 255).round().astype(np.uint8).tobytes()
+
+
+def _browser_playable(path):
+    """크롬 <video>가 그대로 재생할 수 있는 파일인지 (컨테이너와 영상 코덱으로 판단)."""
+    import av
+    try:
+        with av.open(path) as c:
+            fmt = c.format.name.split(",")
+            vs = c.streams.video
+            return bool(vs) and any(f in PLAYABLE_FORMATS for f in fmt) and vs[0].codec_context.name in PLAYABLE_CODECS
+    except Exception:
+        return True               # 열지도 못하면 분석 쪽에서 오류를 알린다 — 여기서는 판단하지 않는다
+
+
+def _make_preview(src, dst, should_stop):
+    """재생용 mp4(H.264) 만들기. 화면에 보여주기 전용 — 분석·판정은 언제나 원본 파일로 한다."""
+    import av
+    with av.open(src) as inp:
+        vs = inp.streams.video[0]
+        vs.thread_type = "AUTO"
+        rate = vs.average_rate or vs.guessed_rate or 30
+        w, h = vs.codec_context.width, vs.codec_context.height
+        if w > PREVIEW_MAX_W:
+            w, h = PREVIEW_MAX_W, round(h * PREVIEW_MAX_W / w)
+        w, h = w - w % 2, h - h % 2                       # yuv420p는 가로세로가 짝수여야 한다
+        with av.open(dst, "w", options={"movflags": "+faststart"}) as out:
+            os_ = out.add_stream("libx264", rate=rate)
+            os_.width, os_.height, os_.pix_fmt = w, h, "yuv420p"
+            os_.options = {"crf": "18", "preset": "veryfast"}
+            for i, frame in enumerate(inp.decode(vs)):
+                if should_stop():
+                    raise RuntimeError("중지")
+                f = frame.reformat(width=w, height=h, format="yuv420p")
+                f.pts = i                                       # 프레임 순서 그대로 — 분석의 프레임 시간과 맞게
+                for pkt in os_.encode(f):
+                    out.mux(pkt)
+            for pkt in os_.encode():
+                out.mux(pkt)
 
 
 def _unpack_mask(b64, shape):
@@ -138,6 +180,9 @@ class Job:
     def __init__(self, path=None, name="", url=None):
         self.path, self.name, self.url = path, name, url
         self.dl_dir = None
+        self.preview_dir = None
+        self.preview = None       # None(필요 없음) / "making" / "ready" / "failed" — 브라우저가 못 여는 형식의 재생용 mp4
+        self._parts = 1           # 원본 파일을 쓰는 일(분석, 재생용 mp4 만들기)이 몇 개 남았나 — 0이 되면 업로드 원본 삭제
         self.stage = "download" if url else "analyze"
         self.dl_pct = 0.0
         self.rows = []            # [시간, 휘도 위험도, 적색 위험도, 휘도 전환 수, 적색 전환 수]
@@ -240,6 +285,39 @@ class Job:
             self.rows.append(row)
             self.total = d["total"]
 
+    def _release(self):
+        """원본을 쓰는 일 하나가 끝남. 모두 끝나면 업로드 원본을 지운다 (YouTube 파일은 cleanup에서)."""
+        with self.lock:
+            self._parts -= 1
+            last = self._parts == 0
+        if last and not self.url and self.path:
+            try:
+                os.remove(self.path)
+            except OSError:
+                pass
+
+    def _start_preview(self):
+        if _browser_playable(self.path):
+            return
+        self.preview = "making"
+        self.preview_dir = tempfile.mkdtemp(prefix="wcag_flash_pv_")
+        with self.lock:
+            self._parts += 1
+
+        def run():
+            try:
+                _make_preview(self.path, os.path.join(self.preview_dir, "preview.mp4"), lambda: self.stop)
+                self.preview = "ready"
+            except Exception:
+                self.preview = "failed"
+            finally:
+                self._release()
+
+        threading.Thread(target=run, daemon=True).start()
+
+    def preview_path(self):
+        return os.path.join(self.preview_dir, "preview.mp4") if self.preview == "ready" else None
+
     def _run(self):
         try:
             if self.url:
@@ -247,6 +325,7 @@ class Job:
                 if self.stop:
                     return
                 self.stage = "analyze"
+            self._start_preview()
             m = analyze_video(self.path, on_frame=self._on_frame, should_stop=lambda: self.stop, on_masks=self._on_masks)
             if m is not None:
                 s = m["summary"]
@@ -272,15 +351,13 @@ class Job:
                 self.error = str(e)
         finally:
             self.done = True
-            if not self.url and self.path:
-                try:
-                    os.remove(self.path)
-                except OSError:
-                    pass
+            self._release()
 
     def cleanup(self):
-        if self.dl_dir:
-            shutil.rmtree(self.dl_dir, ignore_errors=True)
+        self.stop = True              # 아직 만들고 있는 재생용 mp4도 멈춘다
+        for d in (self.dl_dir, self.preview_dir):
+            if d:
+                shutil.rmtree(d, ignore_errors=True)
 
 
 def _new_job(job):
@@ -297,9 +374,10 @@ def _new_job(job):
 
 @contextlib.asynccontextmanager
 async def _lifespan(app):
-    # 켤 때: 지난번에 정리되지 못한 YouTube 다운로드 폴더 삭제 / 끌 때: 지금 남은 작업 정리.
+    # 켤 때: 지난번에 정리되지 못한 YouTube 다운로드·재생용 mp4 폴더 삭제 / 끌 때: 지금 남은 작업 정리.
     # (uvicorn은 종료 신호를 다시 일으켜 프로세스를 끝내서 atexit가 돌지 않는다)
-    for d in glob.glob(os.path.join(tempfile.gettempdir(), "wcag_flash_yt_*")):
+    for d in (glob.glob(os.path.join(tempfile.gettempdir(), "wcag_flash_yt_*"))
+              + glob.glob(os.path.join(tempfile.gettempdir(), "wcag_flash_pv_*"))):
         shutil.rmtree(d, ignore_errors=True)
     yield
     for job in JOBS.values():
@@ -350,11 +428,26 @@ def job_masks(job_id: str):
 
 @app.get("/api/jobs/{job_id}/video")
 def job_video(job_id: str):
-    """내려받은 YouTube 영상 — 브라우저 재생용 (탐색을 위해 Range 요청 지원)."""
+    """브라우저 재생용 영상 (탐색을 위해 Range 요청 지원): 재생용 mp4가 있으면 그것, 없으면 내려받은 YouTube 영상."""
     job = JOBS.get(job_id)
-    if job is None or not job.url or job.stage != "analyze" or not job.path or not os.path.exists(job.path):
+    if job is None:
+        raise HTTPException(404, "재생할 영상이 없습니다")
+    pv = job.preview_path()
+    if pv and os.path.exists(pv):
+        return FileResponse(pv, media_type="video/mp4")
+    if not job.url or job.stage != "analyze" or not job.path or not os.path.exists(job.path):
         raise HTTPException(404, "재생할 영상이 없습니다")
     return FileResponse(job.path)
+
+
+@app.get("/api/jobs/{job_id}/preview")
+def job_preview(job_id: str):
+    """재생용 mp4 상태: none / making / ready / failed."""
+    job = JOBS.get(job_id)
+    if job is None:
+        raise HTTPException(404, "작업이 없습니다")
+    state = job.preview or "none"
+    return {"state": state, "src": f"/api/jobs/{job_id}/video" if state == "ready" else None}
 
 
 @app.post("/api/jobs/{job_id}/stop")
@@ -379,7 +472,7 @@ async def job_events(job_id: str):
         return f"event: {name}\ndata: {json.dumps(data, ensure_ascii=False)}\n\n"
 
     async def stream():
-        sent, last_pct, ready_sent = 0, -1, False
+        sent, last_pct, ready_sent, preview_sent = 0, -1, False, False
         try:
             while True:
                 with job.lock:
@@ -393,6 +486,9 @@ async def job_events(job_id: str):
                 if job.url and job.stage == "analyze" and not ready_sent:
                     ready_sent = True
                     yield ev("video", {"name": job.name, "src": f"/api/jobs/{job_id}/video"})
+                if job.preview and not preview_sent:     # 브라우저가 못 여는 형식 → 재생용 mp4를 만드는 중
+                    preview_sent = True
+                    yield ev("preview", {"state": job.preview})
                 if rows:
                     sent += len(rows)
                     yield ev("frames", {"total": total, "rows": rows, "brightRows": bright_rows,

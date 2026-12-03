@@ -123,9 +123,39 @@ window.addEventListener("dragleave", () => { dragDepth = Math.max(0, dragDepth -
 window.addEventListener("dragover", (e) => e.preventDefault());
 window.addEventListener("drop", (e) => { e.preventDefault(); dragDepth = 0; el.overlay.hidden = true; pick(e.dataTransfer.files[0]); });
 
+const NOTE_CANT_PLAY = "이 형식은 브라우저에서 재생할 수 없어요. 분석 결과와 그래프는 그대로 볼 수 있어요.";
+const NOTE_MAKING = "브라우저에서 재생할 수 없는 형식이라 재생용 영상을 만들고 있어요. 판정은 원본 파일로 계산해요.";
+function showVideoNote(text) {
+  el.videoNote.textContent = text;
+  el.video.hidden = true;
+  el.videoNote.hidden = false;
+  updateLoopButton();
+}
 el.video.addEventListener("error", () => {
-  if (el.video.getAttribute("src")) { el.video.hidden = true; el.videoNote.hidden = false; updateLoopButton(); }
+  if (el.video.getAttribute("src")) showVideoNote(S.preview === "making" ? NOTE_MAKING : NOTE_CANT_PLAY);
 });
+// 재생용 mp4: 서버가 다 만들 때까지 기다렸다가 그 영상으로 바꾼다 (보기 전용 — 판정에는 쓰지 않는다)
+function waitPreview(jobId) {
+  S.preview = "making";
+  showVideoNote(NOTE_MAKING);
+  const poll = () => {
+    if (S.jobId !== jobId) return;                           // 그새 다른 영상을 넣었으면 그만
+    fetch(`/api/jobs/${jobId}/preview`).then((r) => (r.ok ? r.json() : { state: "failed" })).then((d) => {
+      if (S.jobId !== jobId) return;
+      S.preview = d.state;
+      if (d.state === "making") { setTimeout(poll, 700); return; }
+      if (d.state === "ready") {
+        const at = playhead();                                 // 영상이 숨어 있던 동안 고른 위치(S.seek)를 이어받는다
+        setVideo(d.src);
+        el.video.addEventListener("loadedmetadata", () => { el.video.currentTime = at; redraw(); }, { once: true });
+        if (S.phase === "done") renderDetail(S.visible[S.current]);
+      } else {
+        showVideoNote(NOTE_CANT_PLAY);
+      }
+    }).catch(() => setTimeout(poll, 1500));
+  };
+  poll();
+}
 el.video.addEventListener("loadedmetadata", redraw);
 
 // ── 화면 단계 ──
@@ -154,6 +184,7 @@ function start(src) {
   S.masks = null;
   maskCache.clear();
   drawOverlay();
+  S.preview = null;
   S.bright = new Uint8Array(0);
   S.flash = new Uint8Array(0);
   S.brightRows = 0;
@@ -208,6 +239,7 @@ function listen() {
     setVideo(d.src);
     analyzing();
   });
+  es.addEventListener("preview", () => waitPreview(S.jobId));
   es.addEventListener("frames", (e) => {
     const d = JSON.parse(e.data);
     for (const [t, lr, rr, lc, rc] of d.rows) { S.t.push(t); S.lr.push(lr); S.rr.push(rr); S.lc.push(lc); S.rc.push(rc); }
@@ -480,6 +512,7 @@ function select(i, seek) {
   updateNav();
   el.list.children[i]?.scrollIntoView({ block: "nearest" });
   const g = S.visible[i];
+  if (seek !== false && el.video.hidden) S.seek = g.peak + S.dt / 2;   // 영상이 아직 없으면(재생용 mp4 준비 중) 위치만 기억
   if (seek !== false && !el.video.hidden) {
     if (S.loop) {                                          // 반복 중이면 새 구간을 처음부터 반복
       el.video.currentTime = loopRange()[0];
