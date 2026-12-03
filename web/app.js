@@ -17,7 +17,7 @@ const el = {
   detail: $("detail"), dKind: $("d-kind"), dRange: $("d-range"), dMeta: $("d-meta"), thumbs: $("thumbs"), gauges: $("gauges"),
   framePrev: $("btn-frame-prev"), frameNext: $("btn-frame-next"), speed: $("speed"), loop: $("btn-loop"),
   zoomIn: $("btn-zoom-in"), zoomOut: $("btn-zoom-out"), zoomReset: $("btn-zoom-reset"), zoomRange: $("zoom-range"),
-  btnReport: $("btn-report"),
+  btnReport: $("btn-report"), overlay: $("overlay"), area: $("btn-area"),
 };
 const thumbImgs = [0, 1, 2].map((i) => $(`th-${i}`));
 const thumbCaps = [0, 1, 2].map((i) => $(`tc-${i}`));
@@ -32,6 +32,8 @@ const S = {
   hidden: new Set(), result: null,
   view: null,                 // 그래프가 보여주는 시간 범위 [시작, 끝] (null = 전체)
   loop: false,                // 선택한 구간 반복 재생
+  masks: null,                // 프레임별 깜빡이는 영역 격자 (/api/jobs/{id}/masks)
+  showArea: true,
 };
 
 // ── 시간 ──
@@ -143,6 +145,9 @@ function start(src) {
   Object.assign(S, { t: [], lr: [], rr: [], lc: [], rc: [], ext: null, total: 0, dt: 0, duration: 0, segments: [], visible: [], current: -1, result: null, view: null });
   setLoop(false);
   updateZoomLabel();
+  S.masks = null;
+  maskCache.clear();
+  drawOverlay();
   setPhase("running");
   setVerdict(src.url ? "다운로드 중" : "업로드 중", "running");
   el.line.textContent = src.url ? "YouTube 영상을 내려받고 있어요." : "영상을 분석 서버로 보내고 있어요.";
@@ -257,6 +262,8 @@ function finish(r) {
     `${r.fps.toFixed(2).replace(/\.?0+$/, "")}fps, ${r.frames}프레임`,
   ].filter(Boolean).join(", ");
   renderOverview(r);
+  fetch(`/api/jobs/${S.jobId}/masks`).then((res) => (res.ok ? res.json() : null))
+    .then((m) => { S.masks = m; maskCache.clear(); drawOverlay(); }).catch(() => {});
   el.details.textContent = `그래프의 전환 수는 FAIL 기준인 ${r.fail_transitions}회가 위험도 0.5 높이에 오도록 그렸어요. 세로축은 0~3.5로 고정이에요.`;
   renderIssues();
   const firstFail = S.visible.findIndex((g) => g.kind === "FAIL");
@@ -439,7 +446,65 @@ window.addEventListener("keydown", (e) => {
   else if (e.key === ",") { e.preventDefault(); stepFrame(-1); }
   else if (e.key === ".") { e.preventDefault(); stepFrame(1); }
   else if (e.key === "l" || e.key === "L") { e.preventDefault(); if (!el.loop.disabled) setLoop(!S.loop); }
+  else if (e.key === "a" || e.key === "A") { e.preventDefault(); setArea(!S.showArea); }
 });
+
+// ── 깜빡이는 영역: 분석이 위험 픽셀로 본 칸을 영상 위에 칠한다 (노랑 휘도, 청록 적색) ──
+const maskCache = new Map();
+const AREA_COLORS = ["rgba(255, 214, 0, 0.45)", "rgba(0, 214, 230, 0.5)"];
+function maskBits(b64) {
+  if (!b64) return null;
+  let bits = maskCache.get(b64);
+  if (!bits) {
+    const raw = atob(b64);
+    bits = new Uint8Array(raw.length);
+    for (let i = 0; i < raw.length; i++) bits[i] = raw.charCodeAt(i);
+    maskCache.set(b64, bits);
+    if (maskCache.size > 400) maskCache.delete(maskCache.keys().next().value);
+  }
+  return bits;
+}
+function drawOverlay() {
+  const cv = el.overlay;
+  const dpr = window.devicePixelRatio || 1;
+  const W = cv.clientWidth, H = cv.clientHeight;
+  if (!W || !H) return;
+  if (cv.width !== Math.round(W * dpr) || cv.height !== Math.round(H * dpr)) { cv.width = Math.round(W * dpr); cv.height = Math.round(H * dpr); }
+  const ctx = cv.getContext("2d");
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.clearRect(0, 0, W, H);
+  const m = S.masks, v = el.video;
+  if (!S.showArea || !m || !m.rows || el.video.hidden || !v.videoWidth) return;
+  const f = m.frames[indexAt(v.currentTime)];
+  if (!f) return;
+  // 영상이 화면 안에 실제로 그려진 영역(object-fit: contain)
+  const sc = Math.min(W / v.videoWidth, H / v.videoHeight);
+  const dw = v.videoWidth * sc, dh = v.videoHeight * sc, ox = (W - dw) / 2, oy = (H - dh) / 2;
+  const cw = (dw * m.cell) / m.width, chh = (dh * m.cell) / m.height;
+  f.forEach((b64, k) => {
+    const bits = maskBits(b64);
+    if (!bits) return;
+    ctx.fillStyle = AREA_COLORS[k];
+    for (let r = 0; r < m.rows; r++) {
+      let run = -1;
+      for (let c = 0; c <= m.cols; c++) {                 // 가로로 이어진 칸은 한 번에 칠한다
+        const idx = r * m.cols + c;
+        const on = c < m.cols && (bits[idx >> 3] >> (7 - (idx & 7))) & 1;
+        if (on && run < 0) run = c;
+        else if (!on && run >= 0) {
+          ctx.fillRect(ox + run * cw, oy + r * chh, (c - run) * cw, Math.min(chh, dh - r * chh));
+          run = -1;
+        }
+      }
+    }
+  });
+}
+function setArea(on) {
+  S.showArea = on;
+  el.area.setAttribute("aria-pressed", on ? "true" : "false");
+  drawOverlay();
+}
+el.area.addEventListener("click", () => setArea(!S.showArea));
 
 // ── 재생 제어: 프레임 이동 · 속도 · 구간 반복 ──
 const frameDt = () => S.dt || 1 / 30;
@@ -512,7 +577,7 @@ let raf = 0;
 function tick() {
   enforceLoop();
   if (S.view && !S.loop) ensureVisible(playhead());        // 재생 중 화면 밖으로 나가면 따라간다
-  showReadout(playhead()); drawStrip(); drawChart();
+  showReadout(playhead()); drawStrip(); drawChart(); drawOverlay();
   raf = el.video.paused ? 0 : requestAnimationFrame(tick);
 }
 el.video.addEventListener("play", () => { if (!raf) raf = requestAnimationFrame(tick); });
@@ -596,7 +661,7 @@ el.chart.addEventListener("pointerup", (e) => {
 // ── 그리기 ──
 let pending = false;
 function scheduleRedraw() { if (!pending) { pending = true; requestAnimationFrame(() => { pending = false; redraw(); }); } }
-function redraw() { drawStrip(); drawChart(); }
+function redraw() { drawStrip(); drawChart(); drawOverlay(); }
 window.addEventListener("resize", scheduleRedraw);
 
 function setup(canvas, size) {                             // size = {w, h}: 화면에 없는 캔버스(보고서 이미지)용

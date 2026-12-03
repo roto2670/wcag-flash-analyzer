@@ -198,6 +198,7 @@ class _FlashChannel:
         self.wf, self.x_coef, self.area_pct = window_frames, x_coef, area_pct
         self.tr = None
         self.hist9 = []
+        self.mask = None          # 직전 update의 위험 픽셀(5절 D) — 화면에 깜빡이는 영역을 보여줄 때 쓴다
 
     def push(self, H9):
         """9프레임 이력에만 추가 (전환 판정 없이)."""
@@ -216,6 +217,7 @@ class _FlashChannel:
         kh, kw = min(FL_WIN_H, V.shape[0]), min(FL_WIN_W, V.shape[1])
         roi = kh * kw
         D = (C > FL_COUNT_GT) & (hist9.min(0) < FL_DARK_CD)            # 5절
+        self.mask = D
         nD = _window_sums(D, kh, kw)
         f, a_pct = 0.0, 100.0 * nD.max() / roi
         if D.any() and len(self.hist9) == FL_HIST_FRAMES:
@@ -438,13 +440,15 @@ def open_video(video_path):
 # ──────────────────────────────────────────────────────────────────────────
 def analyze_video(video_path, area_threshold=AREA_THRESHOLD,
                   window_seconds=WINDOW_SECONDS, downsample=1, max_frames=0,
-                  on_frame=None, should_stop=None):
+                  on_frame=None, should_stop=None, on_masks=None):
     """비디오 전체를 분석하고 metrics(dict)를 반환한다. GUI/CLI 공용 단일 소스.
 
     on_frame(dict): 프레임 하나 처리할 때마다 호출 — 실시간 차트용
         (time/processed/total/lum_area/red_area/sat_area/lum_window_count/
          lum_window_raw_count/lum_risk/red_window_count/red_risk)
     should_stop() -> bool: 매 프레임 전에 호출, True면 중단하고 None 반환
+    on_masks(프레임 번호, 휘도 위험 픽셀, 적색 위험 픽셀): 프레임마다 위험 픽셀(bool 배열, 분석 해상도) —
+        깜빡이는 영역 표시용. 처음 9프레임은 None. 넘기지 않으면 아무것도 하지 않는다.
     """
     fps, total_frames, frames = open_video(video_path)
     effective_fps = fps / max(1, downsample)
@@ -489,6 +493,8 @@ def analyze_video(video_path, area_threshold=AREA_THRESHOLD,
         sat_area_series.append(float(_box_area_map(engine.sat).max()))
 
         times.append(t)
+        if on_masks is not None:
+            on_masks(processed, engine.lum.mask, engine.red.mask)
         processed += 1
 
         if on_frame is not None:

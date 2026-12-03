@@ -65,6 +65,7 @@
       <section class="viewer">
         <div class="video-box">
           <video id="video" controls preload="metadata"></video>
+          <canvas id="overlay" class="overlay" aria-hidden="true"></canvas>
           <p id="video-note" class="video-note" hidden>이 형식은 브라우저에서 재생할 수 없어요. 분석 결과와 그래프는 그대로 볼 수 있어요.</p>
         </div>
         <div class="strip-wrap">
@@ -83,8 +84,9 @@
               <button data-rate="0.1">0.1×</button>
             </div>
             <button class="toggle-btn" id="btn-loop" aria-pressed="false" title="선택한 문제 구간을 반복 재생 (L)">구간 반복</button>
+            <button class="toggle-btn" id="btn-area" aria-pressed="true" title="분석이 위험하다고 본 부분을 영상 위에 칠해요. 노랑은 휘도, 청록은 적색 깜빡임 (A)">깜빡이는 영역</button>
           </div>
-          <span class="keys" title="Space 재생·정지, ← → 이전·다음 문제, , . 한 프레임, L 구간 반복">단축키 Space ← → , . L</span>
+          <span class="keys" title="Space 재생·정지, ← → 이전·다음 문제, , . 한 프레임, L 구간 반복, A 깜빡이는 영역">단축키 Space ← → , . L A</span>
         </div>
         <div class="detail" id="detail" hidden>
           <div class="detail-head">

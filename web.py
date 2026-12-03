@@ -8,6 +8,7 @@ web.py — 깜빡임 분석 로컬 웹 UI 서버 (FastAPI).
 
 import argparse
 import asyncio
+import base64
 import contextlib
 import glob
 import json
@@ -31,6 +32,19 @@ from engine import (AREA_THRESHOLD, CHART_BANDS, CHART_PASS_LINE, CHART_YMAX, FA
 WEB_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "web")
 # GUI(gui.py DownloadWorker)와 같은 형식: 720p 이하 영상만, H.264 우선 — 브라우저에서도 그대로 재생된다
 YT_FORMAT = "bv[height<=720][vcodec^=avc]/bv[height<=720]/bv[height<=1080][vcodec^=avc]/bv/b"
+MASK_CELL = 4             # 깜빡이는 영역 표시: 분석 해상도(가로 288)를 4×4 칸 격자로 줄여 보낸다
+
+
+def _pack_mask(m):
+    """위험 픽셀(bool, 분석 해상도) → 4×4 칸마다 하나라도 있으면 1인 격자를 비트로 묶은 base64. 없으면 ''."""
+    if m is None or not m.any():
+        return ""
+    h, w = m.shape
+    gh, gw = -(-h // MASK_CELL), -(-w // MASK_CELL)
+    pad = np.zeros((gh * MASK_CELL, gw * MASK_CELL), bool)
+    pad[:h, :w] = m
+    grid = pad.reshape(gh, MASK_CELL, gw, MASK_CELL).any(axis=(1, 3))
+    return base64.b64encode(np.packbits(grid.ravel())).decode("ascii")
 
 
 def _runs(times, mask):
@@ -99,6 +113,9 @@ class Job:
         self.stage = "download" if url else "analyze"
         self.dl_pct = 0.0
         self.rows = []            # [시간, 휘도 위험도, 적색 위험도, 휘도 전환 수, 적색 전환 수]
+        self.masks = {}           # 프레임 번호 → [휘도, 적색] 위험 픽셀 격자 (위험 픽셀이 있는 프레임만)
+        self.mask_shape = None    # 격자 (세로, 가로) 칸 수
+        self.mask_size = None     # 분석 해상도 (세로, 가로) 픽셀 — 격자 한 칸 = MASK_CELL 픽셀
         self.total = 0
         self.stop = False
         self.done = False
@@ -132,6 +149,16 @@ class Job:
             raise RuntimeError("내려받은 파일을 찾을 수 없습니다")
         self.path = max(files, key=os.path.getsize)
 
+    def _on_masks(self, i, lum, red):
+        if lum is None:
+            return
+        if self.mask_shape is None:
+            self.mask_shape = (-(-lum.shape[0] // MASK_CELL), -(-lum.shape[1] // MASK_CELL))
+            self.mask_size = lum.shape
+        packed = [_pack_mask(lum), _pack_mask(red)]
+        if packed[0] or packed[1]:
+            self.masks[i] = packed
+
     def _on_frame(self, d):
         row = [round(d["time"], 3), round(d["lum_risk"], 1), round(d["red_risk"], 1),
                int(d["lum_window_raw_count"]), int(d["red_window_raw_count"])]
@@ -146,7 +173,7 @@ class Job:
                 if self.stop:
                     return
                 self.stage = "analyze"
-            m = analyze_video(self.path, on_frame=self._on_frame, should_stop=lambda: self.stop)
+            m = analyze_video(self.path, on_frame=self._on_frame, should_stop=lambda: self.stop, on_masks=self._on_masks)
             if m is not None:
                 s = m["summary"]
                 dt = 1.0 / float(s["effective_fps"])
@@ -235,6 +262,17 @@ def start_url_analysis(url: str = Body(..., embed=True)):
     return {"id": _new_job(Job(url=url)), "name": url}
 
 
+@app.get("/api/jobs/{job_id}/masks")
+def job_masks(job_id: str):
+    """프레임별 깜빡이는 영역(위험 픽셀) 격자 — 영상 위에 겹쳐 그리기용. 분석이 끝난 작업만."""
+    job = JOBS.get(job_id)
+    if job is None or not job.done or job.result is None:
+        raise HTTPException(404, "분석 결과가 없습니다")
+    h, w = job.mask_shape or (0, 0)
+    ph, pw = job.mask_size or (0, 0)
+    return {"rows": h, "cols": w, "cell": MASK_CELL, "height": ph, "width": pw, "frames": job.masks}
+
+
 @app.get("/api/jobs/{job_id}/video")
 def job_video(job_id: str):
     """내려받은 YouTube 영상 — 브라우저 재생용 (탐색을 위해 Range 요청 지원)."""
@@ -294,6 +332,15 @@ async def job_events(job_id: str):
                 job.stop = True
 
     return StreamingResponse(stream(), media_type="text/event-stream", headers={"Cache-Control": "no-cache"})
+
+
+@app.middleware("http")
+async def _no_stale_assets(request, call_next):
+    """화면 파일(html·js·css)은 매번 최신인지 확인하게 — 업데이트 후 예전 파일이 캐시에서 쓰이지 않도록."""
+    response = await call_next(request)
+    if not request.url.path.startswith("/api/"):
+        response.headers["Cache-Control"] = "no-cache"
+    return response
 
 
 app.mount("/", StaticFiles(directory=WEB_DIR, html=True), name="web")
