@@ -977,7 +977,7 @@ function drawChart(target = el.chart, opt = {}) {
   const yl = Math.round(py(CFG.pass_line)) + 0.5;
   ctx.strokeStyle = P.fail; ctx.setLineDash([6, 4]); ctx.beginPath(); ctx.moveTo(L, yl); ctx.lineTo(W, yl); ctx.stroke(); ctx.setLineDash([]);
   ctx.fillStyle = P.fail; ctx.textAlign = "right"; ctx.textBaseline = "bottom";
-  ctx.fillText("FAIL 기준 0.5", W - 6, yl - 3);
+  ctx.fillText(opt.en ? "Threshold 0.5" : "FAIL 기준 0.5", W - 6, yl - 3);
 
   ctx.save();                                               // 그래프 영역 밖(눈금 자리)으로 선이 나가지 않게
   ctx.beginPath(); ctx.rect(L, 0, pw, T + ph); ctx.clip();
@@ -1030,15 +1030,33 @@ el.legend.addEventListener("click", (e) => {
 const rp = {
   box: $("report"), page: $("rp-page"), warn: $("rp-warn"), status: $("rp-status"),
   print: $("rp-print"), html: $("rp-html"), close: $("rp-close"),
+  kindQa: $("rp-kind-qa"), kindEv: $("rp-kind-ev"), fields: $("rp-fields"), warnWrap: $("rp-warn-wrap"),
 };
+let rpKind = "qa";                                           // qa = 검수 보고서, ev = 적합성 증빙(영문)
+function setReportKind(kind) {
+  rpKind = kind;
+  rp.kindQa.classList.toggle("on", kind === "qa"); rp.kindQa.setAttribute("aria-pressed", kind === "qa");
+  rp.kindEv.classList.toggle("on", kind === "ev"); rp.kindEv.setAttribute("aria-pressed", kind === "ev");
+  rp.fields.hidden = kind !== "ev";
+  rp.warnWrap.hidden = kind === "ev";
+  buildReport();
+}
 let rpToken = 0;
 const esc = (v) => String(v).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 
 el.btnReport.addEventListener("click", () => { rp.warn.checked = el.showWarn.checked; rp.box.hidden = false; buildReport(); });
 rp.close.addEventListener("click", () => { rp.box.hidden = true; rpToken++; });
 rp.warn.addEventListener("change", buildReport);
-rp.print.addEventListener("click", () => { document.body.classList.add("printing"); window.print(); });
-window.addEventListener("afterprint", () => document.body.classList.remove("printing"));
+rp.kindQa.addEventListener("click", () => setReportKind("qa"));
+rp.kindEv.addEventListener("click", () => setReportKind("ev"));
+let titleBeforePrint = "";
+rp.print.addEventListener("click", () => {
+  titleBeforePrint = document.title;                       // PDF 파일 이름은 문서 제목을 따른다
+  document.title = rpKind === "ev" ? `${evDocId(S.result)}_${reportBase()}` : `${reportBase()}_깜빡임검사보고서`;
+  document.body.classList.add("printing");
+  window.print();
+});
+window.addEventListener("afterprint", () => { document.body.classList.remove("printing"); if (titleBeforePrint) document.title = titleBeforePrint; });
 rp.html.addEventListener("click", saveReportHtml);
 
 function reportImage(draw, w, h, opt) {
@@ -1050,6 +1068,7 @@ function reportImage(draw, w, h, opt) {
 async function buildReport() {
   const token = ++rpToken, r = S.result;
   if (!r) return;
+  if (rpKind === "ev") { buildEvidence(); return; }
   const o = r.overview, d = Math.max(o.duration, 1e-6), withWarn = rp.warn.checked;
   const segs = S.segments.filter((g) => g.kind === "FAIL" || withWarn);
   const fails = S.segments.filter((g) => g.kind === "FAIL").length;
@@ -1135,24 +1154,147 @@ async function buildReport() {
   rp.print.disabled = rp.html.disabled = false;
 }
 
+function reportBase() {
+  return (el.fileName.textContent || "video").replace(/\.[^.]+$/, "").replace(/[\\/:*?"<>|]/g, "_").slice(0, 80);
+}
+
 async function saveReportHtml() {
   let css = "";
   try { css = await (await fetch("report.css")).text(); } catch { css = ""; }
-  const base = (el.fileName.textContent || "영상").replace(/\.[^.]+$/, "").replace(/[\\/:*?"<>|]/g, "_").slice(0, 80);
+  const base = reportBase(), ev = rpKind === "ev";
   const doc = `<!doctype html>
-<html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>${esc(base)} 깜빡임 검사 보고서</title>
+<html lang="${ev ? "en" : "ko"}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>${esc(ev ? `${evDocId(S.result)} ${base}` : `${base} 깜빡임 검사 보고서`)}</title>
 <style>${css}
 body { margin: 0; padding: 24px 12px; background: #d9dee4; }
 @media print { body { padding: 0; background: #fff; } .rp-page { width: auto; padding: 0; box-shadow: none; } }</style>
 </head><body>${rp.page.outerHTML}</body></html>`;
   const a = document.createElement("a");
   a.href = URL.createObjectURL(new Blob([doc], { type: "text/html" }));
-  a.download = `${base}_깜빡임검사보고서.html`;
+  a.download = ev ? `${evDocId(S.result)}_${base}.html` : `${base}_깜빡임검사보고서.html`;
   document.body.appendChild(a);
   a.click();
   a.remove();
   setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+}
+
+// ── 적합성 증빙 문서 (영문): 제출·보관용. 검사한 파일을 SHA-256으로 특정하고, 기준·방법·결과·서명란을 담는다 ──
+const EV_FIELDS = ["tester", "org", "product", "notes"];
+const evInput = (k) => $(`ev-${k}`);
+try {
+  const saved = JSON.parse(localStorage.getItem("wfa-evidence") || "{}");
+  EV_FIELDS.forEach((k) => { if (saved[k] && k !== "product" && k !== "notes") evInput(k).value = saved[k]; });
+} catch { /* 저장소를 못 쓰면 매번 입력 */ }
+let evTimer = 0;
+EV_FIELDS.forEach((k) => evInput(k).addEventListener("input", () => {
+  try { localStorage.setItem("wfa-evidence", JSON.stringify({ tester: evInput("tester").value, org: evInput("org").value })); } catch { /* 무시 */ }
+  clearTimeout(evTimer);
+  evTimer = setTimeout(buildReport, 300);
+}));
+
+const tc = (sec) => {                                          // 00:01:07.033
+  sec = Math.max(0, sec || 0);
+  const h = Math.floor(sec / 3600), m = Math.floor((sec % 3600) / 60), s = sec - h * 3600 - m * 60;
+  return `${String(h).padStart(2, "0")}:${String(m).padStart(2, "0")}:${s.toFixed(3).padStart(6, "0")}`;
+};
+const bytesText = (n) => (n >= 1 << 30 ? `${(n / (1 << 30)).toFixed(2)} GB` : n >= 1 << 20 ? `${(n / (1 << 20)).toFixed(1)} MB` : `${Math.round(n / 1024)} KB`);
+function evDocId(r) {
+  const d = (r.analyzed_at || "").slice(0, 10).replace(/-/g, "");
+  return `WFA-${d}-${(r.file?.sha256 || "").slice(0, 8).toUpperCase()}`;
+}
+
+function buildEvidence() {
+  const r = S.result, o = r.overview, f = r.file || {}, fps = r.fps;
+  const fails = S.segments.filter((g) => g.kind === "FAIL");
+  const pass = r.verdict === "PASS";
+  const v = (k) => esc(evInput(k).value.trim());
+  const yes = (bad) => (bad ? `<span class="bad">Fail</span>` : `<span class="good">Pass</span>`);
+  const fr = (t) => Math.round(t * fps);
+  const when = r.analyzed_at ? new Date(r.analyzed_at) : new Date();
+  const whenText = `${when.toLocaleString("en-GB", { dateStyle: "long", timeStyle: "medium" })} (${r.analyzed_at ? r.analyzed_at.slice(19) || "local" : "local"})`;
+  const rows = fails.map((g, i) => `<tr><td>${i + 1}</td><td>${tc(g.start)}</td><td>${tc(g.end)}</td><td>${fr(g.start)}–${fr(g.end)}</td>
+      <td>${g.channel === "red" ? "Red flash" : "General flash"}</td><td>${(g.transitions / 2).toFixed(1)}</td><td>${pctText(g.area)}</td><td>${g.risk.toFixed(1)}</td></tr>`).join("");
+
+  rp.page.innerHTML = `<div class="ev">
+    <div class="ev-top">
+      <div><h1>Photosensitive Seizure Safety Test Report</h1>
+        <div class="ev-sub">Evidence of conformance with WCAG Success Criterion 2.3.1 Three Flashes or Below Threshold (Level A)</div></div>
+      <div class="ev-id">Document ID<b>${esc(evDocId(r))}</b>Issued ${esc(new Date().toISOString().slice(0, 10))}</div>
+    </div>
+
+    <div class="ev-stmt"><div class="rp-badge ${pass ? "pass" : "fail"}">${pass ? "CONFORMS" : "DOES NOT CONFORM"}</div>
+      <p>${pass
+        ? "Based on automated frame-by-frame analysis, the content identified in Section 1 conforms to WCAG 2.0, 2.1 and 2.2 Success Criterion 2.3.1. No part of the content flashes more than three times in any one-second period above the general flash or red flash thresholds."
+        : `Based on automated frame-by-frame analysis, the content identified in Section 1 does not conform to WCAG 2.0, 2.1 and 2.2 Success Criterion 2.3.1. ${fails.length} segment${fails.length > 1 ? "s" : ""} exceed${fails.length > 1 ? "" : "s"} the flash thresholds (see Section 4).`}</p></div>
+
+    <h2>1. Content tested</h2>
+    <table>
+      <tr><th>File name</th><td>${esc(el.fileName.textContent)}</td></tr>
+      ${S.srcUrl ? `<tr><th>Source URL</th><td>${esc(S.srcUrl)}</td></tr>` : ""}
+      ${v("product") ? `<tr><th>Product / page</th><td>${v("product")}</td></tr>` : ""}
+      <tr><th>SHA-256 checksum</th><td class="mono">${esc(f.sha256 || "—")}</td></tr>
+      <tr><th>File size</th><td>${f.size ? `${bytesText(f.size)} (${f.size.toLocaleString("en-US")} bytes)` : "—"}</td></tr>
+      <tr><th>Format</th><td>${esc([f.container, f.codec].filter(Boolean).join(", ") || "—")}</td></tr>
+      <tr><th>Resolution</th><td>${f.width ? `${f.width} × ${f.height} px` : "—"}</td></tr>
+      <tr><th>Duration / frame rate</th><td>${tc(o.duration)} / ${fps.toFixed(3).replace(/\.?0+$/, "")} fps (${r.frames.toLocaleString("en-US")} frames)</td></tr>
+    </table>
+
+    <h2>2. Test criteria</h2>
+    <ul>
+      <li><b>Requirement</b> (WCAG 2.3.1): content does not contain anything that flashes more than three times in any one-second period, or the flash is below the general flash and red flash thresholds.</li>
+      <li><b>General flash</b>: a pair of opposing changes in relative luminance of 10% or more of the maximum, where the darker state is below 0.80 relative luminance.</li>
+      <li><b>Red flash</b>: any pair of opposing transitions involving a saturated red.</li>
+      <li><b>Area</b>: a flash is below threshold if its combined area is no more than 25% of any 10° visual field (about one-third of the screen width and height at typical viewing distance).</li>
+      <li>References: W3C Web Content Accessibility Guidelines 2.2, SC 2.3.1; ITU-R BT.1702.</li>
+    </ul>
+
+    <h2>3. Test method</h2>
+    <ul>
+      <li>Every frame was decoded at the native frame rate; no frames were skipped (${r.frames.toLocaleString("en-US")} of ${r.frames.toLocaleString("en-US")} frames analysed).</li>
+      <li>Luminance and saturated-red transitions were tracked per pixel, and flashes were counted in a sliding ${r.settings?.window_seconds ?? 1}-second window.</li>
+      <li>Flashing area was evaluated in a sliding window of one-third of the frame width and height, against a ${pctText(r.settings?.area_threshold ?? o.area_threshold)} area threshold.</li>
+      <li>A risk index combining flash rate and flashing area was computed for each frame. A frame with an index of 0.5 or higher exceeds the threshold.</li>
+    </ul>
+
+    <h2>4. Results</h2>
+    <table class="ev-grid">
+      <tr><th>Check</th><th>Result</th><th>Measured maximum</th></tr>
+      <tr><td>General flash threshold</td><td>${yes(r.luminance_fail)}</td><td rowspan="2">${(o.max_transitions / 2).toFixed(1)} flashes in 1 s; flashing area ${pctText(o.max_area)} of a 10° field; risk index ${o.max_risk.toFixed(1)}${o.max_risk > 0 ? ` at ${tc(o.max_risk_at)}` : ""}</td></tr>
+      <tr><td>Red flash threshold</td><td>${yes(r.red_fail)}</td></tr>
+      <tr><td>Time above threshold</td><td>${o.fail_sec > 0 ? `<span class="bad">${o.fail_sec.toFixed(2)} s</span>` : `<span class="good">0 s</span>`}</td><td>${pctText(o.fail_sec / Math.max(o.duration, 1e-6))} of the content duration</td></tr>
+      <tr><td>Prolonged flashing (informative)</td><td>${r.extended_warn ? "Warning" : "None"}</td><td>Not part of SC 2.3.1</td></tr>
+    </table>
+    ${fails.length ? `
+    <p style="margin-top:10px"><b>Segments exceeding the threshold</b> (frame numbers start at 0)</p>
+    <table class="ev-grid">
+      <tr><th>#</th><th>Start</th><th>End</th><th>Frames</th><th>Type</th><th>Flashes / 1 s</th><th>Area</th><th>Risk</th></tr>
+      ${rows}
+    </table>` : ""}
+    <figure class="rp-fig"><img alt="Risk over time" src="${reportImage(drawChart, 1000, 240, { en: true })}">
+      <figcaption>Risk index over time (dotted: luminance and red; solid: transitions per second, scaled so that 7 transitions = 0.5). Dashed red line: threshold 0.5.</figcaption></figure>
+
+    <h2>5. Test environment</h2>
+    <table>
+      <tr><th>Tool</th><td>WCAG Flash Analyzer ${esc(r.version || "")}</td></tr>
+      <tr><th>Analysis date</th><td>${esc(whenText)}</td></tr>
+      <tr><th>Settings</th><td>Full frame rate, full frame area, ${r.settings?.window_seconds ?? 1} s window, ${pctText(r.settings?.area_threshold ?? o.area_threshold)} area threshold</td></tr>
+      ${v("notes") ? `<tr><th>Notes</th><td>${v("notes")}</td></tr>` : ""}
+    </table>
+
+    <h2>6. Sign-off</h2>
+    <div class="ev-sign">
+      <div><span>${v("tester")}</span><small>Tested by (name)</small></div>
+      <div><span>${v("org")}</span><small>Organization</small></div>
+      <div><span></span><small>Signature</small></div>
+      <div><span>${esc(new Date().toISOString().slice(0, 10))}</span><small>Date</small></div>
+    </div>
+
+    <p class="ev-disc">This document records the result of an automated analysis of the file identified by the SHA-256 checksum in Section 1.
+      The result applies to that file only; any re-encoding, editing or change in playback size produces a different file that must be tested again.
+      This document is not a legal certification.</p>
+  </div>`;
+  rp.print.disabled = rp.html.disabled = false;
+  rp.status.textContent = f.sha256 ? "" : "이 결과에는 파일 정보가 없어요. 영상을 다시 분석해 주세요.";
 }
 
 setPhase("empty");

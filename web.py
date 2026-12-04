@@ -10,7 +10,9 @@ import argparse
 import asyncio
 import base64
 import contextlib
+import datetime
 import glob
+import hashlib
 import json
 import os
 import shutil
@@ -26,8 +28,8 @@ from fastapi import Body, FastAPI, File, HTTPException, UploadFile
 from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
-from engine import (AREA_THRESHOLD, CHART_BANDS, CHART_PASS_LINE, CHART_YMAX, FAIL_TRANSITIONS, RISK_FAIL,
-                    RISK_MAX, analyze_video)
+from engine import (APP_VERSION, AREA_THRESHOLD, CHART_BANDS, CHART_PASS_LINE, CHART_YMAX, FAIL_TRANSITIONS,
+                    RISK_FAIL, RISK_MAX, WINDOW_SECONDS, analyze_video)
 
 WEB_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "web")
 # GUI(gui.py DownloadWorker)와 같은 형식: 720p 이하 영상만, H.264 우선 — 브라우저에서도 그대로 재생된다
@@ -58,6 +60,30 @@ def _row_fraction(mask, rows):
     per_row = mask.mean(axis=1)                                          # 픽셀 행마다 비율
     pad = np.pad(per_row, (0, rows * MASK_CELL - len(per_row)), mode="edge")[:rows * MASK_CELL]
     return np.clip(pad.reshape(rows, MASK_CELL).mean(axis=1) * 255, 0, 255).round().astype(np.uint8).tobytes()
+
+
+def _sha256(path):
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def _file_info(path, sha256=None):
+    """증빙 문서용 파일 정보: 크기, SHA-256(검사한 파일이 정확히 어떤 파일인지), 컨테이너·코덱·해상도."""
+    import av
+    info = {"size": os.path.getsize(path), "sha256": sha256 or _sha256(path),
+            "container": "", "codec": "", "width": 0, "height": 0}
+    try:
+        with av.open(path) as c:
+            info["container"] = c.format.long_name or c.format.name
+            if c.streams.video:
+                cc = c.streams.video[0].codec_context
+                info.update(codec=cc.name, width=cc.width, height=cc.height)
+    except Exception:
+        pass
+    return info
 
 
 def _browser_playable(path):
@@ -177,8 +203,10 @@ class Job:
     업로드 파일은 브라우저가 원본을 직접 재생하므로 분석 후 지운다. YouTube 영상은 재생용으로 남겨 두고
     다음 작업이 시작되거나 서버가 꺼질 때 지운다."""
 
-    def __init__(self, path=None, name="", url=None):
+    def __init__(self, path=None, name="", url=None, sha256=None):
         self.path, self.name, self.url = path, name, url
+        self.sha256 = sha256      # 업로드 때 저장하면서 계산해 둔 SHA-256 (YouTube는 내려받은 뒤 계산)
+        self.info = None
         self.dl_dir = None
         self.preview_dir = None
         self.preview = None       # None(필요 없음) / "making" / "ready" / "failed" — 브라우저가 못 여는 형식의 재생용 mp4
@@ -325,6 +353,7 @@ class Job:
                 if self.stop:
                     return
                 self.stage = "analyze"
+            self.info = _file_info(self.path, self.sha256)
             self._start_preview()
             m = analyze_video(self.path, on_frame=self._on_frame, should_stop=lambda: self.stop, on_masks=self._on_masks)
             if m is not None:
@@ -345,6 +374,12 @@ class Job:
                     "segments": [dict(g, **self._cause(g, m["times"], float(s["effective_fps"])))
                                  for g in _segments(m, dt)],
                     "overview": _overview(m, dt),
+                    # 증빙 문서용: 검사한 파일, 분석 시각·설정, 도구 버전
+                    "file": self.info,
+                    "analyzed_at": datetime.datetime.now().astimezone().isoformat(timespec="seconds"),
+                    "settings": {"area_threshold": AREA_THRESHOLD, "window_seconds": WINDOW_SECONDS,
+                                 "downsample": 1, "frames_skipped": 0},
+                    "version": APP_VERSION,
                 }
         except Exception as e:            # 영상을 못 여는 경우, 다운로드 실패 등 — 브라우저에 그대로 알린다
             if not self.stop:
@@ -401,9 +436,12 @@ def start_analysis(file: UploadFile = File(...)):
     """업로드한 영상을 임시 파일로 저장하고 분석을 시작한다 → 작업 id."""
     suffix = os.path.splitext(file.filename or "")[1]
     fd, path = tempfile.mkstemp(prefix="wcag_flash_", suffix=suffix)
-    with os.fdopen(fd, "wb") as out:
-        shutil.copyfileobj(file.file, out, 1 << 20)
-    return {"id": _new_job(Job(path, file.filename)), "name": file.filename}
+    h = hashlib.sha256()
+    with os.fdopen(fd, "wb") as out:                     # 저장하면서 SHA-256도 같이 계산 (파일을 두 번 읽지 않게)
+        for chunk in iter(lambda: file.file.read(1 << 20), b""):
+            h.update(chunk)
+            out.write(chunk)
+    return {"id": _new_job(Job(path, file.filename, sha256=h.hexdigest())), "name": file.filename}
 
 
 @app.post("/api/analyze-url")

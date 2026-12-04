@@ -148,14 +148,24 @@
   <!-- 보고서 미리보기: 인쇄(PDF로 저장) 또는 HTML 파일로 저장 -->
   <div id="report" class="report" hidden>
     <div class="rp-bar">
-      <b>보고서 미리보기</b>
-      <label class="toggle"><input type="checkbox" id="rp-warn"> 경고 구간 포함</label>
+      <div class="rp-kind" role="group" aria-label="문서 종류">
+        <button id="rp-kind-qa" class="on" aria-pressed="true">검수 보고서</button>
+        <button id="rp-kind-ev" aria-pressed="false" title="제출·보관용 영문 문서: 검사한 파일(SHA-256), 기준, 결과, 서명란">적합성 증빙 (영문)</button>
+      </div>
+      <label class="toggle" id="rp-warn-wrap"><input type="checkbox" id="rp-warn"> 경고 구간 포함</label>
       <span id="rp-status" class="sub"></span>
       <span class="rp-actions">
         <button class="btn primary" id="rp-print" title="인쇄 창에서 대상을 'PDF로 저장'으로 고르세요">PDF로 저장</button>
         <button class="btn" id="rp-html">HTML 파일로 저장</button>
         <button class="btn" id="rp-close">닫기</button>
       </span>
+    </div>
+    <div class="rp-fields" id="rp-fields" hidden>
+      <label>Tested by <input id="ev-tester" autocomplete="name" placeholder="검사한 사람"></label>
+      <label>Organization <input id="ev-org" autocomplete="organization" placeholder="소속"></label>
+      <label>Product / page <input id="ev-product" placeholder="제품명 또는 게시 페이지 주소"></label>
+      <label class="wide">Notes <input id="ev-notes" placeholder="비고 (선택)"></label>
+      <span class="sub">입력한 내용은 이 PC 브라우저에 기억돼요.</span>
     </div>
     <div class="rp-scroll"><article id="rp-page" class="rp-page"></article></div>
   </div>
